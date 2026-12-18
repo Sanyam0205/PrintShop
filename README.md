@@ -19,7 +19,7 @@ the same files move to a Pi / old PC in the final phase.
 Create a bot with @BotFather, then `mkdir -p data/bot && pbpaste > data/bot/telegram_token`. Add it to your group, start the stack, send `/help`, and copy the chat id from `docker compose logs bot` into `TELEGRAM_CHAT_ID` in `.env`. Run `docker compose up -d` again.
 
 ## Ideas
-Add a product link on the Ideas tab or the dashboard, or send `/idea <link> <name>` in the Telegram group.
+Add a product link on the Ideas tab or the dashboard, or send `/idea <link> <name>` in the Telegram group. A scout adds popular ideas daily (`/scout` runs it now); keys go in `data/bot/youtube_key` and `data/bot/instagram_token`.
 
 ## Orders
 Record customer orders and sales on the Orders tab. `/due` in Telegram lists open orders.
@@ -30,7 +30,7 @@ Copy this folder (including `data/`), install Docker, `docker compose up -d`. No
 ## Known gaps
 - Bambu cloud API is unofficial; endpoint and fields need confirming with `probe.py`.
 - Failed prints are logged as `needs_review` (the cloud gives full sliced weight, not real use).
-- Automatic file matching and the weekly scout are not built yet.
+- The scout needs API keys for YouTube and Instagram; Reddit works without one.
 
 Catalog files live in `printsbeedb/`.
 

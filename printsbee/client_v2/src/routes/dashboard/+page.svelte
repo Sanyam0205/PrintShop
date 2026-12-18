@@ -83,6 +83,14 @@
 			.sort((a, b) => Number(b.status === 'shortlist') - Number(a.status === 'shortlist'))
 			.slice(0, 6)
 	);
+	async function shortlist(i: Idea) {
+		try {
+			await ideasFetch(`/${i.id}`, { status: i.status === 'shortlist' ? 'new' : 'shortlist' });
+			await loadIdeas();
+		} catch (e) {
+			ideasError = e instanceof Error ? e.message : String(e);
+		}
+	}
 	$effect(() => {
 		void load();
 		void loadIdeas();
@@ -226,10 +234,13 @@
 			{:else}
 				<div class="prints">
 					{#each topIdeas as i (i.id)}
-						<a class="print" href={resolve('/ideas')}>
-							{#if i.has_image}<img class="dot" src="{ideasApi}/{i.id}/image" alt="" />{:else}<span class="dot"></span>{/if}
-							<span class="nm"><b>{i.name}</b><small>{i.status} · {i.added_by}</small></span>
-						</a>
+						<div class="idea">
+							<a class="print" href={i.url} target="_blank" rel="noopener noreferrer">
+								{#if i.has_image}<img class="dot" src="{ideasApi}/{i.id}/image" alt="" />{:else}<span class="dot"></span>{/if}
+								<span class="nm"><b>{i.name}</b><small>{i.added_by}{i.notes ? ' · ' + i.notes : ''}</small></span>
+							</a>
+							<button type="button" class="star" class:on={i.status === 'shortlist'} aria-pressed={i.status === 'shortlist'} aria-label="Shortlist {i.name}" onclick={() => shortlist(i)}>⭐</button>
+						</div>
 					{/each}
 				</div>
 			{/if}
@@ -299,6 +310,10 @@
 	.prints { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px 14px; }
 	.dot { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--swatch-border); flex: none; object-fit: cover; }
 	.ideas { margin-bottom: 18px; }
+	.idea { display: flex; align-items: center; min-width: 0; }
+	.idea .print { flex: 1; min-width: 0; }
+	.star { min-width: 44px; min-height: 44px; border: 1px solid var(--border-strong); border-radius: 50%; background: none; cursor: pointer; filter: grayscale(1); }
+	.star.on { filter: none; background: var(--accent-wash); }
 	.lasts { margin-top: 16px; }
 	.last { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 13px; }
 	.ideas .prints { margin-top: 12px; }

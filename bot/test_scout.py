@@ -1,0 +1,107 @@
+"""Run: python3 bot/test_scout.py  (every source is faked; no network)."""
+import json
+import os
+import tempfile
+from datetime import datetime
+
+import bot
+import ideas
+import scout
+
+ideas.STATE_DIR = bot.STATE_DIR = scout.STATE_DIR = tempfile.mkdtemp()
+ideas.init()
+noon = datetime(2026, 12, 18, 12, 0).astimezone()
+
+FEED = """<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+<entry><title>Desk &amp; cable clip</title><link href="https://www.reddit.com/r/x/comments/1/"/>
+<media:thumbnail url="https://b.thumbs.redditmedia.com/a.jpg"/></entry>
+<entry><title>Second</title><link href="https://www.reddit.com/r/x/comments/2/"/></entry></feed>"""
+JPEG = b"\xff\xd8\xff000"
+seen = []
+
+
+def fake(url, headers=None):
+    seen.append((url, headers or {}))
+    if "youtube/v3/search" in url:
+        return json.dumps({"items": [{"id": {"videoId": v}, "snippet": {"title": f"Toy &#39;{v}&#39;", "thumbnails": {
+            "high": {"url": "https://i.ytimg.com/vi/a.jpg"}}}} for v in ("aaa", "bbb")]}).encode()
+    if "youtube/v3/videos" in url:
+        return json.dumps({"items": [{"id": "aaa", "statistics": {"viewCount": "10"}},
+                                     {"id": "bbb", "statistics": {"viewCount": "5000"}}]}).encode()
+    if "ig_hashtag_search" in url:
+        return b'{"data":[{"id":"17"}]}'
+    if "top_media" in url:
+        return json.dumps({"data": [
+            {"media_type": "IMAGE", "permalink": "https://www.instagram.com/p/x/", "like_count": 999},
+            {"media_type": "VIDEO", "permalink": "https://www.instagram.com/reel/r1/", "like_count": 50,
+             "caption": "Flexi dragon\nmore text"}]}).encode()
+    if ".rss" in url:
+        return FEED.encode()
+    return JPEG
+
+
+scout.get = fake
+
+# Without keys only Reddit runs.
+assert scout.youtube(noon) == [] and scout.instagram(noon) == []
+for name, value in (("youtube_key", "YTSECRET"), ("instagram_token", "IGSECRET")):
+    with open(os.path.join(scout.STATE_DIR, name), "w") as f:
+        f.write(value + "\n")
+scout.IG_USER_ID = "1"
+
+# Turns between sources, most popular first, capped per day.
+scout.PER_DAY = 3
+assert scout.run(noon) == (3, [])
+got = {i["added_by"]: i for i in ideas.all_ideas()}
+assert got["Scout · YouTube"]["name"] == "Toy 'bbb'" and got["Scout · YouTube"]["has_image"]
+assert got["Scout · Instagram"]["name"] == "Flexi dragon" and "/reel/" in got["Scout · Instagram"]["url"]
+assert got["Scout · Reddit"]["name"] == "Desk & cable clip"
+assert not any("SECRET" in url for url, _ in seen)  # keys travel in headers only
+
+# A second run adds only what is new; a broken source does not stop the rest.
+scout.PER_DAY = 10
+scout.SOURCES["Instagram"] = lambda now: 1 / 0
+added, failed = scout.run(noon)
+assert added == 2 and failed == ["Instagram (ZeroDivisionError)"], (added, failed)
+assert scout.run(noon)[0] == 0
+
+# Pictures only from the sources' own hosts.
+assert scout.picture("https://evil.example/x.jpg") is None and scout.picture("http://i.ytimg.com/a.jpg") is None
+
+# Bot: the daily run happens once; scout ideas are announced; one tap shortlists.
+sent = []
+bot.CHAT_ID = "-100"
+bot.send = lambda text, buttons=None: sent.append((text, buttons))
+bot.telegram = lambda *a, **k: {}
+runs = []
+scout.run = lambda now: runs.append(1) or (0, ["YouTube (HTTP 403)"])
+state = {}
+bot.check_scout(state, noon.replace(hour=7))
+bot.check_scout(state, noon)
+bot.check_scout(state, noon)
+assert len(runs) == 1 and "HTTP 403" in sent[0][0]
+sent.clear()
+bot.check_ideas(state, noon)
+assert len(sent) == 5 and "views" in "".join(t for t, _ in sent)
+data = sent[0][1][0]["callback_data"]
+
+
+def press(data):
+    bot.handle({"callback_query": {"id": "1", "data": data, "message": {"chat": {"id": -100}}}}, {}, noon)
+
+
+press(data)
+idea_id = int(data.split(":")[1])
+assert ideas.get(idea_id)["status"] == "shortlist"
+press(f"pass:{idea_id}")
+assert ideas.get(idea_id)["status"] == "rejected"
+
+# A reel pasted into the group is saved without a command.
+sent.clear()
+bot.handle({"message": {"chat": {"id": -100}, "from": {"first_name": "Asha"},
+                        "text": "look https://www.instagram.com/reel/zzz/?igsh=1"}}, {}, noon)
+assert "Asha" in sent[0][0] and ideas.all_ideas()[0]["url"].startswith("https://www.instagram.com/reel/zzz")
+sent.clear()
+bot.handle({"message": {"chat": {"id": -100}, "text": "see https://example.com/x"}}, {}, noon)
+assert not sent
+print("ok")

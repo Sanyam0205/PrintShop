@@ -7,11 +7,7 @@
 		url: string;
 		notes: string;
 		status: string;
-		file_url: string;
-		price: number | null;
-		licence: string;
 		added_by: string;
-		votes: Record<string, boolean>;
 		created: string;
 		has_image: boolean;
 		grams: number | null;
@@ -44,8 +40,6 @@
 		if (!res.ok) throw Object.assign(new Error(data.error ?? `HTTP ${res.status}`), { status: res.status });
 		return data;
 	}
-
-	export const me = () => localStorage.getItem('printshop-me') ?? '';
 </script>
 
 <script lang="ts">
@@ -80,7 +74,7 @@
 		duplicate = false;
 		try {
 			const image = file ? await shrink(file) : undefined;
-			await ideasFetch('', { url, name, notes, image, by: me(), force });
+			await ideasFetch('', { url, name, notes, image, force });
 			url = name = notes = '';
 			file = null;
 			if (fileInput) fileInput.value = '';

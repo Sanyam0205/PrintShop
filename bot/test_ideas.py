@@ -37,17 +37,10 @@ assert call("/ideas", {"url": "https://instagram.com/reel/abc", "force": True})[
 assert call("/ideas", {"url": "javascript:alert(1)"})[0] == 400
 assert call("/ideas", {"url": "https://x.com/1", "image": base64.b64encode(b"<svg/>").decode()})[0] == 400
 assert call("/ideas", {"url": "https://x.com/1"}, "text/plain")[0] == 415
-assert call(f"/ideas/{idea['id']}", {"file_url": "javascript:x"})[0] == 400
 assert call(f"/ideas/{idea['id']}", {"status": "nope"})[0] == 400
 assert call("/ideas/999", {"status": "listed"})[0] == 404
 
-# one like is not enough, the same person twice is not two, two people are
-path = f"/ideas/{idea['id']}/vote"
-assert call(path, {"name": "Asha", "like": True})[1]["status"] == "new"
-assert call(path, {"name": "Asha", "like": True})[1]["status"] == "new"
-assert call(path, {"name": "Ravi", "like": True})[1]["status"] == "shortlist"
-saved = call(f"/ideas/{idea['id']}", {"price": "120", "licence": "free_no_sell", "file_url": "https://x.com/f"})[1]
-assert saved["price"] == 120 and saved["licence"] == "free_no_sell"
+assert call(f"/ideas/{idea['id']}", {"status": "shortlist"})[1]["status"] == "shortlist"
 
 assert call(f"/ideas/{idea['id']}", {"grams": "40", "hours": "2", "sell_price": "150"})[1]["grams"] == 40
 assert call(f"/ideas/{idea['id']}", {"grams": "-1"})[0] == 400
@@ -88,10 +81,7 @@ assert "Already" in sent[1][0]
 bot.handle(message("/idea"), {}, noon)
 assert "/idea <link>" in sent[2][0]
 new = ideas.all_ideas()[0]
-for name in ("Asha", "Ravi"):
-    bot.handle({"callback_query": {"id": "1", "data": f"like:{new['id']}", "from": {"first_name": name},
-                                   "message": {"chat": {"id": -100}}}}, {}, noon)
+bot.handle({"callback_query": {"id": "1", "data": f"short:{new['id']}", "message": {"chat": {"id": -100}}}}, {}, noon)
 assert ideas.get(new["id"])["status"] == "shortlist"
-assert ideas.people() == ["Asha", "Ravi"]
 server.shutdown()
 print("ok")

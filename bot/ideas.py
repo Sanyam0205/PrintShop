@@ -17,13 +17,11 @@ import orders
 
 STATE_DIR = os.environ.get("STATE_DIR", "/data")
 STATUSES = ("new", "shortlist", "printing", "listed", "rejected")
-LICENCES = ("unknown", "free_sell", "free_no_sell", "paid_commercial")
 MAX_IMAGE = 3 * 1024 * 1024
 TRACKING = re.compile(r"utm_|igsh|fbclid$|si$")
-FIELDS = ("id,name,url,notes,status,file_url,price,licence,added_by,votes,created,grams,hours,colour,sell_price,"
-          "image IS NOT NULL AS has_image")
+FIELDS = "id,name,url,notes,status,added_by,created,grams,hours,colour,sell_price,image IS NOT NULL AS has_image"
 ADDED = {"grams": "REAL", "hours": "REAL", "colour": "TEXT", "sell_price": "REAL"}  # columns added after phase 2
-NUMBERS = {"price": 1_000_000, "sell_price": 1_000_000, "grams": 10_000, "hours": 1_000}  # name: largest allowed
+NUMBERS = {"sell_price": 1_000_000, "grams": 10_000, "hours": 1_000}  # name: largest allowed
 extra = None  # set by bot.py: fn(ideas) -> stock forecast, and adds "calc" to each idea
 
 
@@ -48,10 +46,8 @@ def init():
     with db() as con:
         con.execute("""CREATE TABLE IF NOT EXISTS ideas (
           id INTEGER PRIMARY KEY, name TEXT, url TEXT, url_key TEXT, notes TEXT DEFAULT '',
-          status TEXT DEFAULT 'new', file_url TEXT DEFAULT '', price REAL, licence TEXT DEFAULT 'unknown',
-          added_by TEXT, votes TEXT DEFAULT '{}', created TEXT, image BLOB, image_type TEXT,
+          status TEXT DEFAULT 'new', added_by TEXT, created TEXT, image BLOB, image_type TEXT,
           announced INTEGER DEFAULT 0)""")
-        con.execute("CREATE TABLE IF NOT EXISTS people (name TEXT PRIMARY KEY)")
         have = {r["name"] for r in con.execute("PRAGMA table_info(ideas)")}
         for name, kind in ADDED.items():
             if name not in have:
@@ -88,7 +84,7 @@ def image_type(data: bytes) -> str:
 
 
 def as_dict(row: sqlite3.Row) -> dict:
-    return {**dict(row), "votes": json.loads(row["votes"]), "has_image": bool(row["has_image"])}
+    return {**dict(row), "has_image": bool(row["has_image"])}
 
 
 def get(idea_id: int) -> dict | None:
@@ -100,17 +96,6 @@ def get(idea_id: int) -> dict | None:
 def all_ideas() -> list:
     with db() as con:
         return [as_dict(r) for r in con.execute(f"SELECT {FIELDS} FROM ideas ORDER BY id DESC")]
-
-
-def people() -> list:
-    with db() as con:
-        return [r[0] for r in con.execute("SELECT name FROM people ORDER BY name")]
-
-
-def add_person(name: str):
-    if name:
-        with db() as con:
-            con.execute("INSERT OR IGNORE INTO people VALUES (?)", (name[:60],))
 
 
 def add(url: str, name: str = "", notes: str = "", by: str = "", image: bytes | None = None,
@@ -146,12 +131,6 @@ def update(idea_id: int, patch: dict) -> dict | None:
         if patch["status"] not in STATUSES:
             raise ValueError("Unknown status")
         clean["status"] = patch["status"]
-    if "licence" in patch:
-        if patch["licence"] not in LICENCES:
-            raise ValueError("Unknown licence")
-        clean["licence"] = patch["licence"]
-    if "file_url" in patch:
-        clean["file_url"] = web_link(patch["file_url"]) if patch["file_url"] else ""
     for field, largest in NUMBERS.items():
         if field in patch:
             value = None if patch[field] in (None, "") else float(patch[field])
@@ -165,22 +144,6 @@ def update(idea_id: int, patch: dict) -> dict | None:
             # column names come from the fixed list above, never from the request
             con.execute(f"UPDATE ideas SET {','.join(k + '=?' for k in clean)} WHERE id=?",
                         (*clean.values(), idea_id))
-    return get(idea_id)
-
-
-def vote(idea_id: int, name: str, like: bool) -> dict | None:
-    """Two likes move a new idea to the shortlist."""
-    name = name.strip()[:60]
-    if not name:
-        raise ValueError("Who is voting?")
-    with db() as con:
-        con.execute("BEGIN IMMEDIATE")  # two votes at once must not overwrite each other
-        row = con.execute("SELECT votes, status FROM ideas WHERE id=?", (idea_id,)).fetchone()
-        if not row:
-            return None
-        votes = {**json.loads(row["votes"]), name: bool(like)}
-        status = "shortlist" if row["status"] == "new" and sum(votes.values()) >= 2 else row["status"]
-        con.execute("UPDATE ideas SET votes=?, status=? WHERE id=?", (json.dumps(votes), status, idea_id))
     return get(idea_id)
 
 
@@ -215,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"orders": rows, "summary": orders.summary(rows)})
         if self.path == "/ideas":
             rows = all_ideas()
-            body = {"ideas": rows, "people": people(), "colours": []}
+            body = {"ideas": rows, "colours": []}
             if extra:
                 try:
                     body.update(extra(rows))
@@ -231,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
-        m = re.fullmatch(r"/ideas(?:/(\d+)(/vote)?)?|/orders(?:/(\d+))?", self.path)
+        m = re.fullmatch(r"/ideas(?:/(\d+))?|/orders(?:/(\d+))?", self.path)
         if not m:
             return self._send(404, {"error": "not found"})
         # Demanding JSON makes browsers refuse cross-site form posts.
@@ -243,15 +206,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(413, {"error": "Request is empty or too large"})
             body = json.loads(self.rfile.read(size))
             if self.path.startswith("/orders"):
-                row = orders.update(int(m[3]), body) if m[3] else orders.add(body)
+                row = orders.update(int(m[2]), body) if m[2] else orders.add(body)
                 return self._send(200, row) if row else self._send(404, {"error": "unknown order"})
             if not m[1]:
                 image = body.get("image")
                 idea = add(body.get("url"), body.get("name", ""), body.get("notes", ""), body.get("by", ""),
                            base64.b64decode(image.split(",", 1)[-1], validate=True) if image else None,
                            bool(body.get("force")))
-            elif m[2]:
-                idea = vote(int(m[1]), str(body.get("name", "")), bool(body.get("like")))
             else:
                 idea = update(int(m[1]), body)
         except Duplicate as e:

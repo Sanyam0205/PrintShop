@@ -6,6 +6,7 @@ as reported only after Telegram accepted it, so failures and quiet hours simply 
 import hashlib
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from datetime import datetime, timedelta
 
 import ideas
 import orders
+import scout
 
 STATE_DIR = os.environ.get("STATE_DIR", "/data")
 PRINTSBEE_URL = os.environ.get("PRINTSBEE_URL", "http://printsbee:8000")
@@ -23,6 +25,7 @@ QUIET_FROM, QUIET_TO = map(int, (os.environ.get("QUIET_HOURS") or "22-8").split(
 DIGEST_HOUR = 9
 WEEKLY_DAY, WEEKLY_HOUR = 6, 18  # Sunday evening
 SNOOZE = timedelta(days=3)
+REEL = re.compile(r"https://(?:www\.)?(?:instagram\.com/(?:reels?|p)/|youtube\.com/shorts/|youtu\.be/|(?:vm\.)?tiktok\.com/)\S+")
 RESTOCK_DAYS = float(os.environ.get("RESTOCK_DAYS") or 7)  # warn this long before running out
 RATE_WINDOW = timedelta(days=30)
 LOADED_LOCATION = os.environ.get("LOADED_LOCATION") or "A1"
@@ -38,7 +41,7 @@ FAILURE_PERCENT = setting("FAILURE_PERCENT", 10)
 PACKAGING_COST = setting("PACKAGING_COST", 10)         # INR per piece
 MARKUP_PERCENT = setting("MARKUP_PERCENT", 100)
 PRICE_PER_KG = setting("FILAMENT_PRICE_PER_KG", 0)     # used when a spool has no price
-HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/due open customer orders\n/prints recent prints\n/idea <link> [name] save a product idea (or as a photo caption)"
+HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/due open customer orders\n/prints recent prints\n/idea <link> [name] save a product idea\n/shortlist ideas you picked\n/scout find new popular ideas now"
 
 
 # -- HTTP -------------------------------------------------------------------
@@ -378,12 +381,28 @@ def check_schedule(state: dict, now: datetime):
         save_state(state)
 
 
-def vote_buttons(idea_id: int) -> list:
-    return [{"text": "👍", "callback_data": f"like:{idea_id}"}, {"text": "👎", "callback_data": f"nope:{idea_id}"}]
+def idea_buttons(idea_id: int) -> list:
+    return [{"text": "⭐ Shortlist", "callback_data": f"short:{idea_id}"}, {"text": "✖ Pass", "callback_data": f"pass:{idea_id}"}]
 
 
 def idea_text(idea: dict) -> str:
-    return f"💡 {idea['added_by']} added: {idea['name']}\n{idea['url']}"
+    notes = f"\n{idea['notes']}" if idea.get("notes") else ""
+    return f"💡 {idea['added_by']}: {idea['name']}{notes}\n{idea['url']}"
+
+
+def run_scout(state: dict, now: datetime) -> int:
+    added, failed = scout.run(now)
+    state["scout"] = now.date().isoformat()
+    save_state(state)
+    if failed:
+        send("Scout could not read: " + ", ".join(failed))
+    return added
+
+
+def check_scout(state: dict, now: datetime):
+    """Once a day; what it adds is announced by check_ideas."""
+    if not quiet(now) and now.hour >= DIGEST_HOUR and state.get("scout") != now.date().isoformat():
+        run_scout(state, now)
 
 
 def check_ideas(state: dict, now: datetime):
@@ -391,7 +410,7 @@ def check_ideas(state: dict, now: datetime):
     if quiet(now):
         return
     for idea in ideas.unannounced():
-        send(idea_text(idea), vote_buttons(idea["id"]))
+        send(idea_text(idea), idea_buttons(idea["id"]))
         ideas.mark_announced(idea["id"])
 
 
@@ -416,7 +435,7 @@ def add_idea(words: list, message: dict, by: str):
     except ValueError as e:
         send(str(e))
     else:
-        send(idea_text(idea), vote_buttons(idea["id"]))
+        send(idea_text(idea), idea_buttons(idea["id"]))
 
 
 def arrived_button(key: str) -> list:
@@ -461,11 +480,10 @@ def handle(update: dict, state: dict, now: datetime):
         return  # everyone else is ignored
     person = ((query or message).get("from") or {})
     name = "" if person.get("is_bot") else person.get("first_name", "")
-    ideas.add_person(name)  # the dashboard offers these names when voting
     if query:
         action, _, key = query.get("data", "").partition(":")
-        if action in ("like", "nope"):
-            idea = ideas.vote(int(key), name, action == "like")
+        if action in ("short", "pass"):
+            idea = ideas.update(int(key), {"status": "shortlist" if action == "short" else "rejected"})
             reply = f"Saved. {idea['name']} is {idea['status']}." if idea else "That idea is gone."
             telegram("answerCallbackQuery", {"callback_query_id": query["id"], "text": reply[:200]})
             return
@@ -500,6 +518,16 @@ def handle(update: dict, state: dict, now: datetime):
         send(prints_text(prints()))
     elif command == "/idea":
         add_idea(words, message, name)
+    elif command == "/shortlist":
+        picked = [i for i in ideas.all_ideas() if i["status"] == "shortlist"]
+        send("\n\n".join(f"{i['name']}\n{i['url']}" for i in picked[:15]) or "Nothing shortlisted yet.")
+    elif command == "/scout":
+        added = run_scout(state, now)
+        send(f"Scout added {added} new idea(s)." if added else "Scout found nothing new.")
+        check_ideas(state, now)
+    elif not command.startswith("/") and (link := REEL.search(message.get("text") or "")):
+        # a reel shared into the group; needs the bot's privacy mode off in @BotFather
+        add_idea(["/idea", link[0]], message, name)
     elif command in ("/start", "/help"):
         send(HELP)
 
@@ -538,7 +566,7 @@ def main():
         if CHAT_ID and time.monotonic() - checked >= 60:
             checked = time.monotonic()
             now = datetime.now().astimezone()
-            for check in (check_bridge, check_prints, check_stock, check_ideas, check_schedule):
+            for check in (check_bridge, check_prints, check_stock, check_scout, check_ideas, check_schedule):
                 attempt(check.__name__, check, state, now)
 
 
