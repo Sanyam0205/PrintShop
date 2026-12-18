@@ -26,3 +26,17 @@ services:
     volumes:
       - ./data/bridge:/data   # Bambu token + processed-prints database
       - ./bridge:/app        # dev: code edits apply without rebuilding (remove on the final machine)
+
+  bot:
+    build: ./bot             # Telegram alerts and commands
+    restart: unless-stopped
+    depends_on:
+      - printsbee
+      - bridge
+    env_file: .env
+    environment:
+      - PRINTSBEE_URL=http://printsbee:8000
+      - BRIDGE_URL=http://bridge:8100
+      - STATE_DIR=/data
+    volumes:
+      - ./data/bot:/data     # Telegram token + what was already reported

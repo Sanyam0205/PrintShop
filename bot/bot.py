@@ -1,0 +1,343 @@
+"""Telegram bot: alerts and commands for the print shop. Reads Printsbee and the bridge over HTTP.
+
+One thread: long-poll Telegram, and once a minute check for things to report. Something is marked
+as reported only after Telegram accepted it, so failures and quiet hours simply retry later.
+"""
+import hashlib
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta
+
+STATE_DIR = os.environ.get("STATE_DIR", "/data")
+PRINTSBEE_URL = os.environ.get("PRINTSBEE_URL", "http://printsbee:8000")
+BRIDGE_URL = os.environ.get("BRIDGE_URL", "http://bridge:8100")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+LOW_GRAMS = float(os.environ.get("LOW_STOCK_GRAMS") or 150)
+QUIET_FROM, QUIET_TO = map(int, (os.environ.get("QUIET_HOURS") or "22-8").split("-"))
+DIGEST_HOUR = 9
+WEEKLY_DAY, WEEKLY_HOUR = 6, 18  # Sunday evening
+SNOOZE = timedelta(days=3)
+HELP = "/stock all filament\n/low what is running low\n/prints recent prints"
+
+
+# -- HTTP -------------------------------------------------------------------
+def get_json(url: str, body: dict | None = None, timeout: int = 20):
+    req = urllib.request.Request(
+        url, data=None if body is None else json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def token() -> str:
+    with open(os.path.join(STATE_DIR, "telegram_token")) as f:
+        return f.read().strip()
+
+
+def telegram(method: str, body: dict, timeout: int = 20):
+    # The URL holds the token: never log it.
+    return get_json(f"https://api.telegram.org/bot{token()}/{method}", body, timeout)["result"]
+
+
+def send(text: str, buttons: list | None = None):
+    body = {"chat_id": CHAT_ID, "text": text[:4000]}
+    if buttons:
+        body["reply_markup"] = {"inline_keyboard": [buttons]}
+    telegram("sendMessage", body)
+
+
+def spools(archived: bool = False) -> list:
+    return get_json(f"{PRINTSBEE_URL}/api/v1/spool?allow_archived={str(archived).lower()}")
+
+
+def prints() -> list:
+    return get_json(f"{BRIDGE_URL}/prints?limit=100")["prints"]
+
+
+# -- state ------------------------------------------------------------------
+def load_state() -> dict:
+    try:
+        with open(os.path.join(STATE_DIR, "state.json")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def save_state(state: dict):
+    path = os.path.join(STATE_DIR, "state.json")
+    with open(path + ".tmp", "w") as f:
+        json.dump(state, f)
+    os.replace(path + ".tmp", path)
+
+
+# -- formatting and pure logic ---------------------------------------------
+def quiet(now: datetime) -> bool:
+    if QUIET_FROM > QUIET_TO:
+        return now.hour >= QUIET_FROM or now.hour < QUIET_TO
+    return QUIET_FROM <= now.hour < QUIET_TO
+
+
+def label(spool: dict) -> str:
+    f = spool.get("filament") or {}
+    parts = [(f.get("vendor") or {}).get("name"), f.get("material"), f.get("name")]
+    return " ".join(p for p in parts if p) or f"spool #{spool['id']}"
+
+
+def colours(all_spools: list) -> dict:
+    """Stock per material + colour, so a full spare spool means the colour is not low."""
+    out = {}
+    for s in all_spools:
+        f = s.get("filament") or {}
+        colour = f.get("color_hex") or f.get("multi_color_hexes") or f"filament{f.get('id')}"
+        key = hashlib.sha1(f"{f.get('material')}|{colour}".lower().encode()).hexdigest()[:12]
+        c = out.setdefault(key, {"name": label(s), "grams": 0.0, "known": True})
+        if s.get("remaining_weight") is None:
+            c["known"] = False  # cannot tell how much is left
+        else:
+            c["grams"] += s["remaining_weight"]
+    return out
+
+
+def level(colour: dict) -> str | None:
+    if not colour["known"] or colour["grams"] > LOW_GRAMS:
+        return None
+    return "out" if colour["grams"] < 1 else "low"
+
+
+def cost(spool: dict | None, grams: float) -> float | None:
+    if not spool:
+        return None
+    f = spool.get("filament") or {}
+    price = spool.get("price") or f.get("price")
+    weight = spool.get("initial_weight") or f.get("weight")
+    return grams * price / weight if price and weight else None
+
+
+def when(p: dict) -> datetime | None:
+    try:
+        return datetime.fromisoformat(p["end_time"].replace("Z", "+00:00"))
+    except (KeyError, AttributeError, ValueError):
+        return None
+
+
+def since(rows: list, now: datetime, span: timedelta) -> list:
+    return [p for p in rows if (t := when(p)) and now - span <= t <= now]
+
+
+def used(p: dict) -> float:
+    return p.get("grams_used") or p.get("grams") or 0
+
+
+def print_message(p: dict, by_id: dict) -> tuple[str, bool]:
+    """(text, urgent) for one new print."""
+    outcome, title = p.get("outcome") or "", p.get("title")
+    spool = by_id.get(p.get("spool_id"))
+    left = ""
+    if spool and spool.get("remaining_weight") is not None:
+        left = f"\n{spool['remaining_weight']:.0f} g left on {label(spool)}"
+    if str(p.get("status")) != "2":
+        return f"❌ Print failed or cancelled: {title}\nCheck it in the Prints tab. Nothing was deducted.", True
+    if outcome.startswith("needs_review"):
+        return f"⚠️ Print needs review: {title} ({p.get('grams')} g)\nPick the spool in the Prints tab.", True
+    note = " (dry run, not deducted)" if outcome == "dry_run" else ""
+    return f"✅ Print finished: {title}\n{used(p):.1f} g{note}{left}", False
+
+
+def weekly(rows: list, all_spools: list, now: datetime) -> str:
+    week = since(rows, now, timedelta(days=7))
+    done = [p for p in week if str(p.get("status")) == "2"]
+    by_id = {s["id"]: s for s in all_spools}
+    costs = [cost(by_id.get(p.get("spool_id")), used(p)) for p in done]
+    known = [c for c in costs if c is not None]
+    spend = f"₹{sum(known):,.0f} ({len(known)} of {len(done)} prints priced)" if known else "no prices set"
+    return (f"📊 Last 7 days\nFinished prints: {len(done)}\nFailed or cancelled: {len(week) - len(done)}\n"
+            f"Filament: {sum(map(used, done)):.0f} g\nFilament spend: {spend}")
+
+
+def stock_text(all_spools: list, only_low: bool = False) -> str:
+    rows = sorted(colours(all_spools).values(), key=lambda c: c["grams"])
+    if only_low:
+        rows = [c for c in rows if level(c)]
+    lines = [f"{c['name']}: {c['grams']:.0f} g" if c["known"] else f"{c['name']}: unknown" for c in rows]
+    return "\n".join(lines) or ("Nothing is low." if only_low else "No spools yet.")
+
+
+def prints_text(rows: list) -> str:
+    return "\n".join(f"{p.get('title')}: {used(p):.1f} g, {p.get('outcome')}" for p in rows[:10]) or "No prints yet."
+
+
+# -- checks -----------------------------------------------------------------
+def check_stock(state: dict, now: datetime):
+    alerts = state.setdefault("low", {})
+    current = colours(spools())
+    for key in [k for k in alerts if k not in current or (current[k]["known"] and not level(current[k]))]:
+        del alerts[key]  # restocked or gone: alert afresh next time
+    for key, colour in current.items():
+        lvl, a = level(colour), alerts.get(key, {})
+        if not lvl or quiet(now) or a.get("ordered"):
+            continue
+        snoozed = a.get("until")
+        if snoozed and now < datetime.fromisoformat(snoozed):
+            continue
+        if a.get("level") == lvl and not snoozed:
+            continue  # already told
+        head = "🔴 Out of" if lvl == "out" else "🟡 Low:"
+        send(f"{head} {colour['name']} ({colour['grams']:.0f} g left)",
+             [{"text": "Ordered", "callback_data": f"ordered:{key}"},
+              {"text": "Snooze 3 days", "callback_data": f"snooze:{key}"}])
+        alerts[key] = {"level": lvl}
+        save_state(state)
+
+
+def check_prints(state: dict, now: datetime):
+    rows = prints()
+    if "seen" not in state:
+        if rows:  # first run: do not announce history
+            state["seen"] = [p["id"] for p in rows]
+            save_state(state)
+        return
+    seen = set(state["seen"])
+    new = [p for p in reversed(rows) if p["id"] not in seen]
+    if not new:
+        return
+    by_id = {s["id"]: s for s in spools(archived=True)}
+    for p in new:
+        if p.get("outcome") != "baseline":
+            text, urgent = print_message(p, by_id)
+            if quiet(now) and not urgent:
+                continue
+            send(text)
+        state["seen"] = (state["seen"] + [p["id"]])[-500:]
+        save_state(state)
+
+
+def check_bridge(state: dict, now: datetime):
+    status = None
+    try:
+        status = get_json(f"{BRIDGE_URL}/status")
+    except (OSError, ValueError):
+        pass
+    poll = timedelta(seconds=(status or {}).get("poll_seconds", 300))
+    last = (status or {}).get("last_poll")
+    if status and last and not status.get("last_error") and now - datetime.fromisoformat(last) < 3 * poll:
+        state["bridge_ok"] = now.isoformat()
+    state.setdefault("bridge_ok", now.isoformat())
+    if status and last and (status.get("auth_expired") or not status.get("token_present")):
+        problem = "🔑 Bambu login expired or missing. Paste a new token; prints are not being tracked."
+    elif now - datetime.fromisoformat(state["bridge_ok"]) > max(3 * poll, timedelta(minutes=15)):
+        problem = "🛑 The bridge has stopped checking for prints. See: docker compose logs bridge"
+    elif status and last and not status.get("last_error"):
+        problem = None
+    else:
+        return  # not sure yet: keep whatever was last reported
+    if problem == state.get("problem") or quiet(now):
+        return
+    send(problem or "✅ Print tracking is working again.")
+    state["problem"] = problem
+    save_state(state)
+
+
+def check_schedule(state: dict, now: datetime):
+    if quiet(now):
+        return
+    today = now.date().isoformat()
+    if now.hour >= DIGEST_HOUR and state.get("digest") != today:
+        rows, all_spools = prints(), spools()
+        parts = []
+        if any(level(c) for c in colours(all_spools).values()):
+            parts.append("Running low:\n" + stock_text(all_spools, only_low=True))
+        review = [p for p in rows if str(p.get("outcome")).startswith("needs_review")]
+        if review:
+            parts.append(f"{len(review)} print(s) waiting for review in the Prints tab.")
+        if day := since(rows, now, timedelta(days=1)):
+            parts.append(f"Last 24 h: {len(day)} print(s), {sum(map(used, day)):.0f} g sliced.")
+        if parts:
+            send("☀️ Daily digest\n\n" + "\n\n".join(parts))
+        state["digest"] = today
+        save_state(state)
+    if now.weekday() == WEEKLY_DAY and now.hour >= WEEKLY_HOUR and state.get("weekly") != today:
+        send(weekly(prints(), spools(archived=True), now))
+        state["weekly"] = today
+        save_state(state)
+
+
+# -- incoming ---------------------------------------------------------------
+def handle(update: dict, state: dict, now: datetime):
+    query = update.get("callback_query")
+    message = (query or update).get("message") or {}
+    chat = str((message.get("chat") or {}).get("id", ""))
+    if not CHAT_ID:
+        if chat:
+            print(f"Message from chat id {chat}. Put TELEGRAM_CHAT_ID={chat} in .env if that is your group.", flush=True)
+        return
+    if chat != CHAT_ID:
+        return  # everyone else is ignored
+    if query:
+        action, _, key = query.get("data", "").partition(":")
+        alert = state.get("low", {}).get(key)
+        reply = "This alert is no longer active."
+        if alert and action == "ordered":
+            alert["ordered"] = True
+            reply = "Marked as ordered. No more alerts until it is restocked."
+        elif alert and action == "snooze":
+            alert["until"] = (now + SNOOZE).isoformat()
+            reply = "Snoozed for 3 days."
+        save_state(state)
+        telegram("answerCallbackQuery", {"callback_query_id": query["id"], "text": reply})
+        return
+    words = (message.get("text") or "").split()
+    command = words[0].split("@")[0].lower() if words else ""
+    if command == "/stock":
+        send(stock_text(spools()))
+    elif command == "/low":
+        send(stock_text(spools(), only_low=True))
+    elif command == "/prints":
+        send(prints_text(prints()))
+    elif command == "/idea":
+        send("Ideas come with phase 2.")
+    elif command in ("/start", "/help"):
+        send(HELP)
+
+
+def attempt(what: str, fn, *args):
+    """Run one step; a failure is logged and retried on a later loop."""
+    try:
+        fn(*args)
+    except urllib.error.HTTPError as e:
+        print(f"{what}: HTTP {e.code}", flush=True)
+    except Exception as e:  # keep the loop alive; type only, so the token URL never reaches the log
+        print(f"{what}: {type(e).__name__}", flush=True)
+
+
+def main():
+    print(f"bot started, chat={CHAT_ID or 'not set'}, low<={LOW_GRAMS:g} g, quiet={QUIET_FROM}-{QUIET_TO}", flush=True)
+    state = load_state()
+    checked = 0.0
+    while True:
+        try:
+            updates = telegram("getUpdates", {"offset": state.get("offset", 0), "timeout": 30}, timeout=45)
+        except FileNotFoundError:
+            print("No Telegram token yet (data/bot/telegram_token).", flush=True)
+            time.sleep(60)
+            continue
+        except Exception as e:
+            print(f"telegram: {getattr(e, 'code', type(e).__name__)}", flush=True)
+            time.sleep(15)
+            updates = []
+        for u in updates:
+            state["offset"] = u["update_id"] + 1
+            attempt("command", handle, u, state, datetime.now().astimezone())
+            save_state(state)
+        if CHAT_ID and time.monotonic() - checked >= 60:
+            checked = time.monotonic()
+            now = datetime.now().astimezone()
+            for check in (check_bridge, check_prints, check_stock, check_schedule):
+                attempt(check.__name__, check, state, now)
+
+
+if __name__ == "__main__":
+    main()
