@@ -1,0 +1,48 @@
+version: '3.9'
+services:
+  db:
+    image: mariadb:latest
+    environment:
+      - MARIADB_USER=john
+      - MARIADB_RANDOM_ROOT_PASSWORD=yes
+      - MARIADB_PASSWORD=abc
+      - MARIADB_DATABASE=printsbee
+      - MARIADB_MYSQL_LOCALHOST_USER=true
+      - TZ=Asia/Seoul
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "/usr/local/bin/healthcheck.sh",
+          "--su-mysql",
+          "--connect",
+          "--innodb_initialized"
+        ]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  printsbee:
+    image: local/printsbee:test
+    environment:
+      - PRINTSBEE_DB_TYPE=mysql
+      - PRINTSBEE_DB_HOST=db
+      - PRINTSBEE_DB_PORT=3306
+      - PRINTSBEE_DB_NAME=printsbee
+      - PRINTSBEE_DB_USERNAME=john
+      - PRINTSBEE_DB_PASSWORD=abc
+      - PRINTSBEE_LOGGING_LEVEL=INFO
+      # The host guard refuses public domain names it was not told about; the security
+      # tests need one that is allowed as well as one that is not.
+      - PRINTSBEE_ALLOWED_HOSTS=printsbee.example.com
+      - TZ=Europe/Stockholm
+    depends_on:
+      db:
+        condition: service_healthy
+  tester:
+    image: local/printsbee-tester:latest
+    volumes:
+      - ./tests:/tester/tests
+    environment:
+      - DB_TYPE=mysql
+    depends_on:
+      - printsbee

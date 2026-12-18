@@ -1,0 +1,44 @@
+version: '3.9'
+services:
+  db:
+    image: cockroachdb/cockroach:v23.1.2
+    command: start-single-node --insecure
+    environment:
+      - COCKROACH_USER=john
+      - COCKROACH_DATABASE=printsbee
+      - TZ=Asia/Seoul
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "-f",
+          "http://localhost:8080/health?ready=1"
+        ]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+  printsbee:
+    image: local/printsbee:test
+    environment:
+      - PRINTSBEE_DB_TYPE=cockroachdb
+      - PRINTSBEE_DB_HOST=db
+      - PRINTSBEE_DB_PORT=26257
+      - PRINTSBEE_DB_NAME=printsbee
+      - PRINTSBEE_DB_USERNAME=john
+      - PRINTSBEE_LOGGING_LEVEL=INFO
+      # The host guard refuses public domain names it was not told about; the security
+      # tests need one that is allowed as well as one that is not.
+      - PRINTSBEE_ALLOWED_HOSTS=printsbee.example.com
+      - TZ=Europe/Stockholm
+    depends_on:
+      db:
+        condition: service_healthy
+  tester:
+    image: local/printsbee-tester:latest
+    volumes:
+      - ./tests:/tester/tests
+    environment:
+      - DB_TYPE=cockroachdb
+    depends_on:
+      - printsbee

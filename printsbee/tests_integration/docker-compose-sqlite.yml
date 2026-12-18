@@ -1,0 +1,18 @@
+version: '3.8'
+services:
+  printsbee:
+    image: local/printsbee:test
+    environment:
+      - PRINTSBEE_LOGGING_LEVEL=INFO
+      # The host guard refuses public domain names it was not told about; the security
+      # tests need one that is allowed as well as one that is not.
+      - PRINTSBEE_ALLOWED_HOSTS=printsbee.example.com
+      - TZ=Europe/Stockholm
+  tester:
+    image: local/printsbee-tester:latest
+    volumes:
+      - ./tests:/tester/tests
+    environment:
+      - DB_TYPE=sqlite
+    depends_on:
+      - printsbee

@@ -1,0 +1,17 @@
+{
+  "name": "printsbee-tests-frontend-v2",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Playwright frontend integration tests for the Printsbee Svelte client (client_v2)",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@argos-ci/playwright": "^7.6.0",
+    "@playwright/test": "^1.62.0",
+    "@types/node": "^22.20.1"
+  }
+}

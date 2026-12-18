@@ -1,0 +1,51 @@
+"""Build and run the integration tests."""
+
+# ruff: noqa: S605, T201
+
+import os
+import sys
+
+# Container engine to use. Defaults to "docker"; set PRINTSBEE_CONTAINER_ENGINE=podman
+# to run the suite with rootless Podman (both expose a compatible `build` and
+# `compose` CLI).
+ENGINE = os.environ.get("PRINTSBEE_CONTAINER_ENGINE", "docker")
+
+if __name__ == "__main__":
+    print(f"Building and running integration tests (engine: {ENGINE})...")
+    print("Building Printsbee...")
+    if os.system(f"{ENGINE} build -t local/printsbee:test .") > 0:
+        print("Failed to build Printsbee!")
+        sys.exit(1)
+    print("Building Printsbee tester...")
+    if os.system(f"{ENGINE} build -t local/printsbee-tester:latest tests_integration") > 0:
+        print("Failed to build Printsbee tester!")
+        sys.exit(1)
+
+    # Support input arguments for running only specific tests
+    if len(sys.argv) > 1:
+        targets = sys.argv[1:]
+        # Check that all targets are valid
+        for target in targets:
+            if target not in ["postgres", "sqlite", "mariadb", "cockroachdb"]:
+                print(f"Unknown target: {target}")
+                sys.exit(1)
+    else:
+        print("No targets specified, running all tests...")
+        targets = [
+            "postgres",
+            "sqlite",
+            "mariadb",
+            "cockroachdb",
+        ]
+
+    for target in targets:
+        print(f"Running integration tests against {target}...")
+        os.system(f"{ENGINE} compose -f tests_integration/docker-compose-{target}.yml down -v")
+        if (
+            os.system(f"{ENGINE} compose -f tests_integration/docker-compose-{target}.yml up --abort-on-container-exit")
+            > 0
+        ):
+            print(f"Integration tests against {target} failed!")
+            sys.exit(1)
+
+    print("Integration tests passed!")

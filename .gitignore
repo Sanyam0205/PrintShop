@@ -1,0 +1,14 @@
+.env
+/data/
+CLAUDE.md
+docs/
+PRODUCT.md
+_to_delete/
+.impeccable/
+.vscode/
+.claude/
+tools/
+__pycache__/
+*.pyc
+node_modules/
+.DS_Store

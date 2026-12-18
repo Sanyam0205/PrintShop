@@ -1,0 +1,273 @@
+/*
+ * Global design tokens for the Printsbee v2 frontend.
+ * Palette, spacing and type scale are derived from the design prototype
+ * (dark theme, IBM Plex, warm orange accent). Values live as CSS custom
+ * properties so components stay declarative; the light theme is applied by
+ * overriding these under :root[data-theme='light'] below. Components should
+ * always reference tokens (never raw hex) so both themes stay in sync.
+ */
+
+:root {
+	/* Pine Rack, dark: deep pine ground, lime accent */
+	--bg: #0b1b17;
+	--bg-app: #0b1b17;
+	--surface: #102520;
+	--surface-2: #12291f;
+	--surface-raised: #183429;
+	--surface-sunken: #08140f;
+	--input-bg: #0a1914;
+
+	--border: #23403a;
+	--border-soft: #1b332d;
+	--border-strong: #335048;
+	--border-input: #2b4a41;
+	--hairline: rgba(255, 255, 255, 0.05);
+
+	/* Text: faint clears 4.5:1 on surface-raised */
+	--text: #e7efe9;
+	--text-2: #cfdcd5;
+	--text-muted: #b4c5bc;
+	--text-dim: #a0b3a9;
+	--text-faint: #8fa398;
+
+	/* Accent: lime. Fills are lime with dark text (--on-accent), never white. */
+	--accent: #c5ef3c;
+	--accent-hover: #d6f76b;
+	--accent-fill: #c5ef3c;
+	--accent-fill-hover: #b4e022;
+	--on-accent: #10231f;
+	--accent-link: #b9e34a;
+	--accent-link-hover: #d2f56a;
+	--accent-soft: #d0f26a;
+	--accent-muted: #7a9a62;
+	--accent-muted-2: #a5c07a;
+	--accent-wash: rgba(197, 239, 60, 0.14);
+	--accent-wash-soft: rgba(197, 239, 60, 0.06);
+	--accent-border: #34503f;
+
+	--danger: #e0634d;
+	--danger-soft: #eb9a8a;
+	--danger-wash: rgba(224, 99, 77, 0.16);
+	--success: #7ccf86;
+	--success-border: #3f7a49;
+	--unused-bg: #1f2d1a;
+	--unused-border: #3a4f2a;
+	--unused-text: #c9dc8a;
+
+	--track: #2e4a41;
+	--swatch-border: #335048;
+	--swatch-border-hover: #4a6b60;
+
+	--font-sans: 'Hanken Grotesk', system-ui, -apple-system, sans-serif;
+	--font-display: 'Bricolage Grotesque', 'Hanken Grotesk', system-ui, sans-serif;
+	--font-mono: 'Hanken Grotesk', system-ui, sans-serif;
+
+	--radius-sm: 6px;
+	--radius: 8px;
+	--radius-md: 10px;
+	--radius-lg: 12px;
+	--radius-xl: 16px;
+
+	--topbar-h: 53px;
+	--rail-w: 232px;
+	--rail-bg: #07130f;
+	/* Library list column. The Library page overrides this per-instance from the
+	   remembered width (stores/listWidth, LIST_DEFAULT must match this). */
+	--list-w: 470px;
+}
+
+/* Light theme — overrides only the color tokens; layout/type/radii are shared.
+ * Surfaces run light-to-white as they rise (sunken < bg < surface < raised),
+ * mirroring the dark scale in reverse. The warm-orange accent is nudged darker
+ * so it keeps enough contrast on light backgrounds. */
+:root[data-theme='light'] {
+	/* Pine Rack, light: cool mineral ground, pine text, lime fills */
+	--bg: #e7ece6;
+	--bg-app: #e7ece6;
+	--surface: #f6f8f4;
+	--surface-2: #f1f5ee;
+	--surface-raised: #ffffff;
+	--surface-sunken: #dbe3d9;
+	--input-bg: #fbfcfa;
+
+	--border: #d3dbd2;
+	--border-soft: #e1e8df;
+	--border-strong: #a8b6ad;
+	--border-input: #b4c1b8;
+	--hairline: rgba(16, 35, 31, 0.06);
+
+	--rail-bg: #0f2e27;
+	--text: #10231f;
+	--text-2: #2b403a;
+	--text-muted: #3f544d;
+	--text-dim: #48605a;
+	--text-faint: #52655e;
+
+	/* --accent drives borders and focus rings, so it is a mid green here; the
+	   lime lives in the fill tokens, with dark text on it. */
+	--accent: #2f7d5b;
+	--accent-hover: #256a4b;
+	--accent-fill: #c5ef3c;
+	--accent-fill-hover: #b4e022;
+	--on-accent: #10231f;
+	--accent-link: #1d6a4a;
+	--accent-link-hover: #124d35;
+	--accent-soft: #1d5a41;
+	--accent-muted: #4d7a66;
+	--accent-muted-2: #5b8573;
+	--accent-wash: rgba(47, 125, 91, 0.13);
+	--accent-wash-soft: rgba(47, 125, 91, 0.06);
+	--accent-border: #bcd2c4;
+
+	--danger: #b3361f;
+	--danger-soft: #a8402b;
+	--danger-wash: rgba(179, 54, 31, 0.1);
+	--success: #2d7a3a;
+	--success-border: #9cc98e;
+	--unused-bg: #eef2d6;
+	--unused-border: #d3dca0;
+	--unused-text: #566a1a;
+
+	--track: #c3cfc4;
+	--swatch-border: #cbd5ca;
+	--swatch-border-hover: #a8b6ad;
+}
+
+* {
+	box-sizing: border-box;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+}
+
+body {
+	background: var(--bg);
+	color: var(--text);
+	font-family: var(--font-sans);
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+	-webkit-font-smoothing: antialiased;
+	text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3 {
+	font-family: var(--font-display);
+	letter-spacing: -0.01em;
+}
+
+::selection {
+	background: var(--accent-fill);
+	color: var(--on-accent);
+}
+
+a {
+	color: var(--accent-link);
+	text-decoration: none;
+}
+a:hover {
+	color: var(--accent-link-hover);
+}
+
+input,
+select,
+button,
+textarea {
+	font-family: inherit;
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+	outline: none;
+	border-color: var(--accent);
+}
+
+::placeholder {
+	color: var(--text-faint);
+}
+
+/* Hide the browser-default number spinners everywhere — they never match the
+ * dark theme. Fields that want steppers use the themed NumberInput component. */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+	-webkit-appearance: none;
+	margin: 0;
+}
+input[type='number'] {
+	-moz-appearance: textfield;
+	appearance: textfield;
+}
+
+/* Slim, unobtrusive scrollbars to match the dense dark UI */
+.scroll-y {
+	overflow-y: auto;
+	min-height: 0;
+	scrollbar-width: thin;
+	scrollbar-color: var(--track) transparent;
+}
+.scroll-y::-webkit-scrollbar {
+	width: 8px;
+}
+.scroll-y::-webkit-scrollbar-thumb {
+	background: var(--track);
+	border-radius: 4px;
+}
+
+.mono {
+	font-family: var(--font-mono);
+}
+
+/* Lucide icons inherit text colour (stroke=currentColor) and sit on the text
+   baseline nicely with a slight nudge; flex containers override as needed. */
+.lucide {
+	display: inline-block;
+	vertical-align: -0.15em;
+	flex: none;
+}
+
+/* --- Mobile touch targets --------------------------------------------------
+ * At the phone breakpoint (the same <=860px the app already uses to switch to
+ * its mobile chrome) the shared interactive primitives are grown to a
+ * comfortable ~44px tap target (Apple HIG) — well above the 24px WCAG 2.2
+ * target-size floor. Desktop keeps its denser sizing untouched.
+ *
+ * This lives in global CSS, not per-component, on purpose: these semantic class
+ * names stay addressable from here even under Svelte's scoped styling (the scope
+ * hash is *added* to a component's own selectors, so an unscoped `.chip` rule
+ * still matches its elements). And because `min-height` is a cross-property
+ * constraint, it clamps the element no matter what `height`/`padding` a
+ * component set, regardless of selector specificity — so one rule reliably
+ * raises every instance of a primitive.
+ *
+ * Square icon buttons that must also grow horizontally (TopBar scan/add) and the
+ * stacked number steppers (which can't each reach 44px inside one input) are
+ * handled in their own components. Intentionally-dense inline editors in the
+ * inspector are left as-is by design. */
+@media (max-width: 860px) {
+	.btn,
+	.chip,
+	.link-btn,
+	.seg-btn,
+	.tab,
+	.logo,
+	.crumb,
+	.arch-toggle,
+	.spool-row,
+	.divider,
+	.res-item,
+	.add-btn,
+	.grabber,
+	select,
+	.search input {
+		min-height: 44px;
+	}
+	/* Keep the grabber's grip centred once min-height adds vertical slack. */
+	.grabber {
+		align-items: center;
+	}
+}

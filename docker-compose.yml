@@ -1,0 +1,28 @@
+# Print shop stack. Same file runs on the Mac now and on the Pi / old PC later.
+#   docker compose up -d --build
+services:
+  printsbee:
+    build: ./printsbee        # our fork of Printsbee (adds the Prints tab)
+    restart: unless-stopped
+    volumes:
+      - ./data/printsbee:/home/app/.local/share/printsbee
+      - ./printsbeedb:/home/app/printsbeedb:ro   # our own filaments.json + materials.json
+    ports:
+      - "7912:8000"          # Printsbee UI + API -> http://localhost:7912
+    environment:
+      - TZ=${TZ:-UTC}
+      - BRIDGE_URL=http://bridge:8100
+      - EXTERNAL_DB_URL=http://127.0.0.1:8000/catalog/
+
+  bridge:
+    build: ./bridge
+    restart: unless-stopped
+    depends_on:
+      - printsbee
+    env_file: .env
+    environment:
+      - PRINTSBEE_URL=http://printsbee:8000
+      - STATE_DIR=/data
+    volumes:
+      - ./data/bridge:/data   # Bambu token + processed-prints database
+      - ./bridge:/app        # dev: code edits apply without rebuilding (remove on the final machine)
