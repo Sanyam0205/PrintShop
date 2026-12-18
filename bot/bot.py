@@ -41,7 +41,7 @@ FAILURE_PERCENT = setting("FAILURE_PERCENT", 10)
 PACKAGING_COST = setting("PACKAGING_COST", 10)         # INR per piece
 MARKUP_PERCENT = setting("MARKUP_PERCENT", 100)
 PRICE_PER_KG = setting("FILAMENT_PRICE_PER_KG", 0)     # used when a spool has no price
-HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/due open customer orders\n/prints recent prints\n/idea <link> [name] save a product idea\n/shortlist ideas you picked\n/scout find new popular ideas now"
+HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/due open customer orders\n/prints recent prints\n/idea <link> [name] save a product idea\n/shortlist ideas you picked\n/scout [niche] find popular ideas, e.g. /scout desk organisers"
 
 
 # -- HTTP -------------------------------------------------------------------
@@ -390,10 +390,11 @@ def idea_text(idea: dict) -> str:
     return f"💡 {idea['added_by']}: {idea['name']}{notes}\n{idea['url']}"
 
 
-def run_scout(state: dict, now: datetime) -> int:
-    added, failed = scout.run(now)
-    state["scout"] = now.date().isoformat()
-    save_state(state)
+def run_scout(state: dict, now: datetime, niche: str = "") -> int:
+    added, failed = scout.run(now, niche)
+    if not niche:  # a niche search does not replace the daily run
+        state["scout"] = now.date().isoformat()
+        save_state(state)
     if failed:
         send("Scout could not read: " + ", ".join(failed))
     return added
@@ -405,9 +406,9 @@ def check_scout(state: dict, now: datetime):
         run_scout(state, now)
 
 
-def check_ideas(state: dict, now: datetime):
-    """Announce ideas added on the dashboard."""
-    if quiet(now):
+def check_ideas(state: dict, now: datetime, asked: bool = False):
+    """Announce new ideas; straight away if someone in the group asked for them."""
+    if quiet(now) and not asked:
         return
     for idea in ideas.unannounced():
         send(idea_text(idea), idea_buttons(idea["id"]))
@@ -522,9 +523,11 @@ def handle(update: dict, state: dict, now: datetime):
         picked = [i for i in ideas.all_ideas() if i["status"] == "shortlist"]
         send("\n\n".join(f"{i['name']}\n{i['url']}" for i in picked[:15]) or "Nothing shortlisted yet.")
     elif command == "/scout":
-        added = run_scout(state, now)
-        send(f"Scout added {added} new idea(s)." if added else "Scout found nothing new.")
-        check_ideas(state, now)
+        niche = " ".join(words[1:])
+        added = run_scout(state, now, niche)
+        about = f" for “{niche}”" if niche else ""
+        send(f"Scout added {added} new idea(s){about}." if added else f"Scout found nothing new{about}.")
+        check_ideas(state, now, asked=True)
     elif not command.startswith("/") and (link := REEL.search(message.get("text") or "")):
         # a reel shared into the group; needs the bot's privacy mode off in @BotFather
         add_idea(["/idea", link[0]], message, name)
@@ -545,6 +548,7 @@ def attempt(what: str, fn, *args):
 def main():
     print(f"bot started, chat={CHAT_ID or 'not set'}, low<={LOW_GRAMS:g} g, quiet={QUIET_FROM}-{QUIET_TO}", flush=True)
     ideas.extra = ideas_extra
+    ideas.find = lambda niche: scout.run(datetime.now().astimezone(), niche)
     ideas.start()  # the dashboard works even before Telegram is set up
     state = load_state()
     checked = 0.0

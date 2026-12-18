@@ -1,14 +1,17 @@
 """Finds popular 3D-print ideas and adds them to the board. Official APIs and feeds only, no scraping.
 
 Sources: YouTube Shorts (key in data/bot/youtube_key), Instagram reels by hashtag (token in
-data/bot/instagram_token + IG_USER_ID), Reddit's public feeds. A source without its key is skipped.
+data/bot/instagram_token + IG_USER_ID), Reddit (app id and secret in data/bot/reddit_keys).
+A source without its key is skipped. Each takes an optional niche to search for.
 """
+import base64
 import html
 import json
 import os
+import re
+import threading
 import urllib.error
 import urllib.request
-import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -18,7 +21,7 @@ STATE_DIR = os.environ.get("STATE_DIR", "/data")
 PER_DAY = int(os.environ.get("SCOUT_PER_DAY") or 5)
 IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
 PICTURE_HOSTS = ("ytimg.com", "redd.it", "redditmedia.com")
-ATOM = {"a": "http://www.w3.org/2005/Atom", "m": "http://search.yahoo.com/mrss/"}
+LOCK = threading.Lock()  # the dashboard and Telegram can both start a run
 
 
 def words(name: str, default: str) -> list:
@@ -30,8 +33,8 @@ HASHTAGS = words("SCOUT_HASHTAGS", "3dprinting,3dprinted")
 SUBREDDITS = words("SCOUT_SUBREDDITS", "functionalprint,3Dprinting")
 
 
-def get(url: str, headers: dict | None = None) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "print-shop-scout/1.0", **(headers or {})})
+def get(url: str, headers: dict | None = None, data: bytes | None = None) -> bytes:
+    req = urllib.request.Request(url, data, {"User-Agent": "print-shop-scout/1.0", **(headers or {})})
     with urllib.request.urlopen(req, timeout=30) as r:
         return r.read(ideas.MAX_IMAGE + 1)
 
@@ -45,16 +48,18 @@ def secret(name: str) -> str | None:
 
 
 # -- sources: each returns [{url, title, score, note, image}] ---------------
-def youtube(now: datetime) -> list:
+def youtube(now: datetime, niche: str) -> list:
     key = secret("youtube_key")
     if not key:
         return []
     auth = {"X-Goog-Api-Key": key}  # a header, so the key never appears in a URL
     found = {}
-    for q in QUERIES:
+    # a niche search goes further back and by relevance, or unrelated viral videos win
+    order, days = ("relevance", 365) if niche else ("viewCount", 30)
+    for q in [f"3d printed {niche}"] if niche else QUERIES:
         query = urlencode({
-            "part": "snippet", "q": q, "type": "video", "videoDuration": "short", "order": "viewCount", "maxResults": 25,
-            "publishedAfter": (now - timedelta(days=30)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "part": "snippet", "q": q, "type": "video", "videoDuration": "short", "order": order, "maxResults": 25,
+            "publishedAfter": (now - timedelta(days=days)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         })
         for item in json.loads(get(f"https://www.googleapis.com/youtube/v3/search?{query}", auth)).get("items", []):
             found[item["id"]["videoId"]] = item["snippet"]
@@ -72,13 +77,13 @@ def youtube(now: datetime) -> list:
     return out
 
 
-def instagram(now: datetime) -> list:
+def instagram(now: datetime, niche: str) -> list:
     token = secret("instagram_token")
     if not token or not IG_USER_ID:
         return []
     auth = {"Authorization": f"Bearer {token}"}
     out = []
-    for tag in HASHTAGS:
+    for tag in [re.sub(r"\W", "", niche)] if niche else HASHTAGS:
         query = urlencode({"user_id": IG_USER_ID, "q": tag})
         found = json.loads(get(f"https://graph.facebook.com/ig_hashtag_search?{query}", auth))["data"]
         if not found:
@@ -95,18 +100,27 @@ def instagram(now: datetime) -> list:
     return out
 
 
-def reddit(now: datetime) -> list:
+def reddit(now: datetime, niche: str) -> list:
+    keys = (secret("reddit_keys") or "").split()  # app id, then secret
+    if len(keys) != 2 or not SUBREDDITS:
+        return []
+    basic = base64.b64encode(f"{keys[0]}:{keys[1]}".encode()).decode()
+    token = json.loads(get("https://www.reddit.com/api/v1/access_token", {"Authorization": f"Basic {basic}"},
+                           b"grant_type=client_credentials"))["access_token"]
+    subs = "+".join(quote(s, safe="") for s in SUBREDDITS)
+    if niche:
+        path = f"search?{urlencode({'q': niche, 'restrict_sr': 1, 'sort': 'top', 't': 'year', 'limit': 25})}"
+    else:
+        path = "top?t=week&limit=25"
+    listing = json.loads(get(f"https://oauth.reddit.com/r/{subs}/{path}", {"Authorization": f"Bearer {token}"}))
     out = []
-    for sub in SUBREDDITS:
-        feed = ET.fromstring(get(f"https://www.reddit.com/r/{quote(sub, safe='')}/top/.rss?t=week"))
-        for rank, entry in enumerate(feed.findall("a:entry", ATOM)):
-            link = entry.find("a:link", ATOM)
-            picture = entry.find("m:thumbnail", ATOM)
-            if link is None:
-                continue
-            out.append({"url": link.get("href"), "title": (entry.findtext("a:title", "", ATOM))[:200],
-                        "score": -rank, "note": f"Top this week in r/{sub}",
-                        "image": picture.get("url") if picture is not None else None})
+    for child in listing["data"]["children"]:
+        post = child["data"]
+        if post.get("over_18") or post.get("stickied"):
+            continue
+        out.append({"url": "https://www.reddit.com" + post["permalink"], "title": html.unescape(post["title"])[:200],
+                    "score": post.get("ups", 0), "note": f"{post.get('ups', 0):,} upvotes in r/{post['subreddit']}",
+                    "image": post.get("thumbnail")})  # words like "self" are refused by picture()
     return out
 
 
@@ -126,12 +140,17 @@ def picture(url: str | None) -> bytes | None:
         return None
 
 
-def run(now: datetime) -> tuple[int, list]:
+def run(now: datetime, niche: str = "") -> tuple[int, list]:
     """Add up to PER_DAY new ideas, taking turns between sources. Returns (added, failed sources)."""
+    with LOCK:
+        return _run(now, " ".join(niche.split())[:80])
+
+
+def _run(now: datetime, niche: str) -> tuple[int, list]:
     lists, failed = {}, []
     for name, source in SOURCES.items():
         try:
-            lists[name] = sorted(source(now), key=lambda i: -i["score"])
+            lists[name] = sorted(source(now, niche), key=lambda i: -i["score"])
         except urllib.error.HTTPError as e:
             failed.append(f"{name} (HTTP {e.code})")
         except Exception as e:  # one bad source must not stop the others; type only, never the key
@@ -142,7 +161,8 @@ def run(now: datetime) -> tuple[int, list]:
             while items and added < PER_DAY:
                 item = items.pop(0)
                 try:
-                    ideas.add(item["url"], item["title"], item["note"], f"Scout · {name}", picture(item["image"]))
+                    note = f"{item['note']} · {niche}" if niche else item["note"]
+                    ideas.add(item["url"], item["title"], note, f"Scout · {name}", picture(item["image"]))
                 except (ideas.Duplicate, ValueError):
                     continue  # already on the board (including passed ones), or unusable
                 added += 1

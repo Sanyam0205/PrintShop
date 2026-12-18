@@ -53,6 +53,24 @@
 	let busy = $state(false);
 	let message = $state('');
 	let duplicate = $state(false);
+	let niche = $state('');
+	let finding = $state(false);
+	let found = $state('');
+
+	async function find() {
+		finding = true;
+		found = '';
+		try {
+			// the browser resolves this to /ideas-api/scout, next to /ideas-api/ideas
+			const r = await ideasFetch('/../scout', { query: niche });
+			found = r.added ? `Found ${r.added} new idea(s).` : 'Nothing new found.';
+			if (r.failed.length) found += ` Could not read: ${r.failed.join(', ')}.`;
+			onadded();
+		} catch (e) {
+			found = e instanceof Error ? e.message : String(e);
+		}
+		finding = false;
+	}
 
 	// Phone screenshots are large; store a JPEG no wider or taller than 1000 px.
 	async function shrink(f: File): Promise<string> {
@@ -89,6 +107,18 @@
 </script>
 
 <form
+	class="find"
+	onsubmit={(e) => {
+		e.preventDefault();
+		void find();
+	}}
+>
+	<input required maxlength="80" placeholder="Find popular products in a niche, e.g. desk organisers" aria-label="Niche to search" bind:value={niche} />
+	<button type="submit" disabled={finding}>{finding ? 'Searching…' : 'Find ideas'}</button>
+	{#if found}<p role="status">{found}</p>{/if}
+</form>
+
+<form
 	onsubmit={(e) => {
 		e.preventDefault();
 		void save();
@@ -112,6 +142,7 @@
 
 <style>
 	form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+	.find { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border-soft); }
 	input { min-height: 40px; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); font: inherit; flex: 1 1 160px; min-width: 0; }
 	input[type='url'] { flex-basis: 280px; }
 	.file { display: flex; flex-direction: column; font-size: 12px; color: var(--text-dim); }

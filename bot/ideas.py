@@ -22,6 +22,7 @@ TRACKING = re.compile(r"utm_|igsh|fbclid$|si$")
 FIELDS = "id,name,url,notes,status,added_by,created,grams,hours,colour,sell_price,image IS NOT NULL AS has_image"
 ADDED = {"grams": "REAL", "hours": "REAL", "colour": "TEXT", "sell_price": "REAL"}  # columns added after phase 2
 NUMBERS = {"sell_price": 1_000_000, "grams": 10_000, "hours": 1_000}  # name: largest allowed
+find = None  # set by bot.py: fn(niche) -> (added, failed sources)
 extra = None  # set by bot.py: fn(ideas) -> stock forecast, and adds "calc" to each idea
 
 
@@ -194,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
-        m = re.fullmatch(r"/ideas(?:/(\d+))?|/orders(?:/(\d+))?", self.path)
+        m = re.fullmatch(r"/ideas(?:/(\d+))?|/orders(?:/(\d+))?|/scout", self.path)
         if not m:
             return self._send(404, {"error": "not found"})
         # Demanding JSON makes browsers refuse cross-site form posts.
@@ -205,6 +206,12 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= MAX_IMAGE * 3 // 2:
                 return self._send(413, {"error": "Request is empty or too large"})
             body = json.loads(self.rfile.read(size))
+            if self.path == "/scout":
+                niche = str(body.get("query", "")).strip()
+                if not niche or not find:
+                    raise ValueError("Say what kind of product to look for")
+                added, failed = find(niche)
+                return self._send(200, {"added": added, "failed": failed})
             if self.path.startswith("/orders"):
                 row = orders.update(int(m[2]), body) if m[2] else orders.add(body)
                 return self._send(200, row) if row else self._send(404, {"error": "unknown order"})
