@@ -57,9 +57,30 @@ bot.check_stock(state, NOON + timedelta(days=4))
 assert len(sent) == 2
 press["callback_query"]["data"] = data.replace("snooze", "ordered")
 bot.handle(press, state, NOON)
+bot.handle(press, state, NOON)  # a second press does not order twice
+assert len(sent) == 3 and "Ordered" in sent[2][0]
 stock[:] = [spool(1, 0)]
 bot.check_stock(state, NOON + timedelta(days=9))
-assert len(sent) == 2
+assert len(sent) == 3
+
+# Arrived adds one spool, once; a failure keeps the order.
+posted = []
+press["callback_query"]["data"] = sent[2][1][0]["callback_data"]
+real_get = bot.get_json
+
+
+def down(*a, **k):
+    raise OSError
+
+
+bot.get_json = down
+bot.attempt("x", bot.handle, press, state, NOON)
+assert state["orders"]
+bot.get_json = lambda url, body=None, **k: posted.append(body)
+bot.handle(press, state, NOON)
+bot.handle(press, state, NOON)
+assert posted == [{"filament_id": 1, "price": 1000, "initial_weight": 1000}] and not state["orders"]
+bot.get_json = real_get
 stock[:] = [spool(1, 800)]
 bot.check_stock(state, NOON)
 assert state["low"] == {}
@@ -103,6 +124,27 @@ assert [t[0][0] for t in sent] == ["🔑", "✅"]
 sent.clear()
 bot.check_bridge(state, NOON + timedelta(hours=1))  # last_poll is now old
 assert len(sent) == 1 and "stopped" in sent[0][0]
+
+# Forecast: 70 g in the last week of history is 10 g a day.
+day = [{**job("9"), "grams": 70.0}]
+current = bot.forecast(bot.colours([spool(1, 300)]), [spool(1, 300)], day, NOON)
+colour = next(iter(current.values()))
+assert colour["days"] == 30 and bot.level(colour) is None
+colour["days"] = 5
+assert bot.level(colour) == "low"  # running out soon counts as low before 150 g
+
+# Costing: 100 g at 1 per g + 5 h x 100 W x 8 = 4; +10% failures; +10 packaging.
+one = [spool(1, 300)]
+idea = {"grams": 100, "hours": 5, "colour": "", "sell_price": 200}
+got = bot.calc(idea, bot.colours(one), one)
+assert got["fits"] and got["cost"] == 124.4 and got["suggested"] == 249 and got["margin"] == 75.6
+assert bot.calc({**idea, "grams": 400}, bot.colours(one), one)["fits"] is False
+other = bot.colours([spool(2, 500, "000000")])
+assert "Load" in bot.calc({**idea, "colour": next(iter(other))}, other, one)["fit_note"]
+assert bot.calc({"grams": None}, {}, one) is None
+priced = {"id": 5, "remaining_weight": 500, "filament": {"id": 5, "material": "PLA", "color_hex": "111111", "price": 2000, "weight": 1000}}
+chosen = bot.colours([priced])
+assert bot.calc({"grams": 10, "colour": next(iter(chosen))}, chosen, [])["cost"] == 32.0  # filament-level price
 
 # Digest and weekly summary go out once.
 sent.clear()

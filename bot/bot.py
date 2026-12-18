@@ -22,7 +22,22 @@ QUIET_FROM, QUIET_TO = map(int, (os.environ.get("QUIET_HOURS") or "22-8").split(
 DIGEST_HOUR = 9
 WEEKLY_DAY, WEEKLY_HOUR = 6, 18  # Sunday evening
 SNOOZE = timedelta(days=3)
-HELP = "/stock all filament\n/low what is running low\n/prints recent prints\n/idea <link> [name] save a product idea (or as a photo caption)"
+RESTOCK_DAYS = float(os.environ.get("RESTOCK_DAYS") or 7)  # warn this long before running out
+RATE_WINDOW = timedelta(days=30)
+LOADED_LOCATION = os.environ.get("LOADED_LOCATION") or "A1"
+
+
+def setting(name: str, default: float) -> float:
+    return float(os.environ.get(name) or default)
+
+
+PRINTER_WATTS = setting("PRINTER_WATTS", 100)          # average while printing, an estimate
+ELECTRICITY_RATE = setting("ELECTRICITY_RATE", 8)      # INR per kWh
+FAILURE_PERCENT = setting("FAILURE_PERCENT", 10)
+PACKAGING_COST = setting("PACKAGING_COST", 10)         # INR per piece
+MARKUP_PERCENT = setting("MARKUP_PERCENT", 100)
+PRICE_PER_KG = setting("FILAMENT_PRICE_PER_KG", 0)     # used when a spool has no price
+HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/prints recent prints\n/idea <link> [name] save a product idea (or as a photo caption)"
 
 
 # -- HTTP -------------------------------------------------------------------
@@ -89,14 +104,23 @@ def label(spool: dict) -> str:
     return " ".join(p for p in parts if p) or f"spool #{spool['id']}"
 
 
+def colour_key(spool: dict) -> str:
+    f = spool.get("filament") or {}
+    colour = f.get("color_hex") or f.get("multi_color_hexes") or f"filament{f.get('id')}"
+    return hashlib.sha1(f"{f.get('material')}|{colour}".lower().encode()).hexdigest()[:12]
+
+
 def colours(all_spools: list) -> dict:
     """Stock per material + colour, so a full spare spool means the colour is not low."""
     out = {}
-    for s in all_spools:
+    for s in sorted(all_spools, key=lambda s: s["id"]):
         f = s.get("filament") or {}
-        colour = f.get("color_hex") or f.get("multi_color_hexes") or f"filament{f.get('id')}"
-        key = hashlib.sha1(f"{f.get('material')}|{colour}".lower().encode()).hexdigest()[:12]
-        c = out.setdefault(key, {"name": label(s), "grams": 0.0, "known": True})
+        c = out.setdefault(colour_key(s), {"grams": 0.0, "known": True, "days": None})
+        # the newest spool of a colour is the one a reorder copies
+        c.update(name=label(s), hex=(f.get("color_hex") or "")[:6].lower(), material=(f.get("material") or "").upper(),
+                 spool={"filament_id": f.get("id"), "price": s.get("price"),
+                        "initial_weight": s.get("initial_weight"), "spool_weight": s.get("spool_weight")})
+        c["per_gram"] = cost(s, 1) or c.get("per_gram")
         if s.get("remaining_weight") is None:
             c["known"] = False  # cannot tell how much is left
         else:
@@ -104,10 +128,88 @@ def colours(all_spools: list) -> dict:
     return out
 
 
+def forecast(current: dict, all_spools: list, rows: list, now: datetime) -> dict:
+    """Fill in "days": stock divided by the average grams per day of the last 30 days."""
+    keys = {s["id"]: colour_key(s) for s in all_spools}
+    recent = [p for p in since(rows, now, RATE_WINDOW) if str(p.get("status")) == "2"]
+    if not recent:
+        return current
+    # at least a week of history, so one big print on day one does not look like a daily habit
+    days = max(7.0, (now - min(map(when, recent))) / timedelta(days=1))
+    total = {}
+    for p in recent:
+        key = keys.get(p.get("spool_id"))
+        if not key:  # no spool recorded: match the printed colour and material
+            hex_, kind = (p.get("color") or "")[:6].lower(), (p.get("filament_type") or "").upper()
+            key = next((k for k, c in current.items() if hex_ and c["hex"] == hex_ and c["material"].startswith(kind)), None)
+        if key:
+            total[key] = total.get(key, 0) + used(p)
+    for key, c in current.items():
+        if c["known"] and total.get(key):
+            c["days"] = int(c["grams"] / (total[key] / days))
+    return current
+
+
+def stock_now(now: datetime) -> dict:
+    current = colours(spools())
+    try:
+        return forecast(current, spools(archived=True), prints(), now)
+    except (OSError, ValueError, KeyError):
+        return current  # bridge down: grams still work, the day estimate waits
+
+
 def level(colour: dict) -> str | None:
-    if not colour["known"] or colour["grams"] > LOW_GRAMS:
+    if not colour["known"]:
         return None
-    return "out" if colour["grams"] < 1 else "low"
+    if colour["grams"] < 1:
+        return "out"
+    soon = colour["days"] is not None and colour["days"] <= RESTOCK_DAYS
+    return "low" if soon or colour["grams"] <= LOW_GRAMS else None
+
+
+def left(colour: dict) -> str:
+    if not colour["known"]:
+        return "unknown"
+    days = f", about {colour['days']} days" if colour["days"] is not None and colour["grams"] >= 1 else ""
+    return f"{colour['grams']:.0f} g{days}"
+
+
+def calc(idea: dict, current: dict, loaded: list) -> dict | None:
+    """Cost per piece, suggested price and whether the loaded spool is enough."""
+    grams, hours = idea.get("grams"), idea.get("hours")
+    if not grams:
+        return None
+    spool = loaded[0] if len(loaded) == 1 else None
+    want = current.get(idea.get("colour") or "")
+    out = {"fits": None, "fit_note": f"Put exactly one spool in location {LOADED_LOCATION} to check the fit."}
+    if spool:
+        remaining = spool.get("remaining_weight")
+        if want and colour_key(spool) != idea["colour"]:
+            out.update(fits=False, fit_note=f"Load {want['name']} first.")
+        elif remaining is not None:
+            out.update(fits=remaining >= grams, fit_note=f"Loaded spool has {remaining:.0f} g, this needs {grams:g} g.")
+    per_gram = (want["per_gram"] if want else cost(spool, 1)) or PRICE_PER_KG / 1000
+    if not per_gram:
+        out["price_note"] = "No filament price: set it on the spool, or FILAMENT_PRICE_PER_KG in .env."
+        return out
+    power = (hours or 0) * PRINTER_WATTS / 1000 * ELECTRICITY_RATE
+    total = (grams * per_gram + power) * (1 + FAILURE_PERCENT / 100) + PACKAGING_COST
+    out.update(cost=round(total, 2), suggested=round(total * (1 + MARKUP_PERCENT / 100)))
+    if idea.get("sell_price") is not None:
+        out["margin"] = round(idea["sell_price"] - total, 2)
+    if not hours:
+        out["price_note"] = "Add print hours to include electricity."
+    return out
+
+
+def ideas_extra(rows: list) -> dict:
+    """Stock forecast and costing, merged into the Ideas API answer."""
+    current = stock_now(datetime.now().astimezone())
+    loaded = [s for s in spools() if s.get("location") == LOADED_LOCATION]
+    for idea in rows:
+        idea["calc"] = calc(idea, current, loaded)
+    return {"colours": [{"key": k, **{n: c[n] for n in ("name", "grams", "days", "known", "hex")}}
+                        for k, c in current.items()]}
 
 
 def cost(spool: dict | None, grams: float) -> float | None:
@@ -160,11 +262,11 @@ def weekly(rows: list, all_spools: list, now: datetime) -> str:
             f"Filament: {sum(map(used, done)):.0f} g\nFilament spend: {spend}")
 
 
-def stock_text(all_spools: list, only_low: bool = False) -> str:
-    rows = sorted(colours(all_spools).values(), key=lambda c: c["grams"])
+def stock_text(current: dict, only_low: bool = False) -> str:
+    rows = sorted(current.values(), key=lambda c: c["grams"])
     if only_low:
         rows = [c for c in rows if level(c)]
-    lines = [f"{c['name']}: {c['grams']:.0f} g" if c["known"] else f"{c['name']}: unknown" for c in rows]
+    lines = [f"{c['name']}: {left(c)}" for c in rows]
     return "\n".join(lines) or ("Nothing is low." if only_low else "No spools yet.")
 
 
@@ -175,12 +277,15 @@ def prints_text(rows: list) -> str:
 # -- checks -----------------------------------------------------------------
 def check_stock(state: dict, now: datetime):
     alerts = state.setdefault("low", {})
-    current = colours(spools())
+    current = stock_now(now)
+    orders = state.setdefault("orders", {})
+    for key in [k for k in orders if k in current and current[k]["known"] and not level(current[k])]:
+        del orders[key]  # restocked by hand
     for key in [k for k in alerts if k not in current or (current[k]["known"] and not level(current[k]))]:
         del alerts[key]  # restocked or gone: alert afresh next time
     for key, colour in current.items():
         lvl, a = level(colour), alerts.get(key, {})
-        if not lvl or quiet(now) or a.get("ordered"):
+        if not lvl or quiet(now) or a.get("ordered") or key in orders:
             continue
         snoozed = a.get("until")
         if snoozed and now < datetime.fromisoformat(snoozed):
@@ -188,7 +293,7 @@ def check_stock(state: dict, now: datetime):
         if a.get("level") == lvl and not snoozed:
             continue  # already told
         head = "🔴 Out of" if lvl == "out" else "🟡 Low:"
-        send(f"{head} {colour['name']} ({colour['grams']:.0f} g left)",
+        send(f"{head} {colour['name']} ({left(colour)} left)",
              [{"text": "Ordered", "callback_data": f"ordered:{key}"},
               {"text": "Snooze 3 days", "callback_data": f"snooze:{key}"}])
         alerts[key] = {"level": lvl}
@@ -248,10 +353,10 @@ def check_schedule(state: dict, now: datetime):
         return
     today = now.date().isoformat()
     if now.hour >= DIGEST_HOUR and state.get("digest") != today:
-        rows, all_spools = prints(), spools()
+        rows, current = prints(), stock_now(now)
         parts = []
-        if any(level(c) for c in colours(all_spools).values()):
-            parts.append("Running low:\n" + stock_text(all_spools, only_low=True))
+        if any(level(c) for c in current.values()):
+            parts.append("Running low:\n" + stock_text(current, only_low=True))
         review = [p for p in rows if str(p.get("outcome")).startswith("needs_review")]
         if review:
             parts.append(f"{len(review)} print(s) waiting for review in the Prints tab.")
@@ -309,6 +414,35 @@ def add_idea(words: list, message: dict, by: str):
         send(idea_text(idea), vote_buttons(idea["id"]))
 
 
+def arrived_button(key: str) -> list:
+    return [{"text": "📦 Arrived", "callback_data": f"arrived:{key}"}]
+
+
+def order(state: dict, key: str, now: datetime) -> str:
+    colour = colours(spools(archived=True)).get(key)
+    if not colour:
+        return "That filament is no longer in Printsbee."
+    orders = state.setdefault("orders", {})
+    if key not in orders:
+        orders[key] = {"name": colour["name"], "spool": colour["spool"], "at": now.date().isoformat()}
+        save_state(state)
+        send(f"🚚 Ordered: {colour['name']}. Press Arrived when it is here.", arrived_button(key))
+    return "Marked as ordered."
+
+
+def arrive(state: dict, key: str) -> str:
+    item = state.get("orders", {}).get(key)
+    if not item:
+        return "Already added, or no longer on order."
+    body = {k: v for k, v in item["spool"].items() if v is not None}
+    get_json(f"{PRINTSBEE_URL}/api/v1/spool", body)  # raises on failure, so the order stays
+    del state["orders"][key]
+    state.get("low", {}).pop(key, None)
+    save_state(state)
+    send(f"✅ Added a new spool of {item['name']}.")
+    return "Added to Printsbee."
+
+
 # -- incoming ---------------------------------------------------------------
 def handle(update: dict, state: dict, now: datetime):
     query = update.get("callback_query")
@@ -332,9 +466,10 @@ def handle(update: dict, state: dict, now: datetime):
             return
         alert = state.get("low", {}).get(key)
         reply = "This alert is no longer active."
-        if alert and action == "ordered":
-            alert["ordered"] = True
-            reply = "Marked as ordered. No more alerts until it is restocked."
+        if action == "arrived":
+            reply = arrive(state, key)
+        elif alert and action == "ordered":
+            reply = order(state, key, now)
         elif alert and action == "snooze":
             alert["until"] = (now + SNOOZE).isoformat()
             reply = "Snoozed for 3 days."
@@ -344,9 +479,15 @@ def handle(update: dict, state: dict, now: datetime):
     words = (message.get("text") or message.get("caption") or "").split()
     command = words[0].split("@")[0].lower() if words else ""
     if command == "/stock":
-        send(stock_text(spools()))
+        send(stock_text(stock_now(now)))
     elif command == "/low":
-        send(stock_text(spools(), only_low=True))
+        send(stock_text(stock_now(now), only_low=True))
+    elif command == "/orders":
+        orders = state.get("orders", {})
+        for key, item in orders.items():
+            send(f"🚚 {item['name']}, ordered {item['at']}", arrived_button(key))
+        if not orders:
+            send("Nothing on order.")
     elif command == "/prints":
         send(prints_text(prints()))
     elif command == "/idea":
@@ -367,6 +508,7 @@ def attempt(what: str, fn, *args):
 
 def main():
     print(f"bot started, chat={CHAT_ID or 'not set'}, low<={LOW_GRAMS:g} g, quiet={QUIET_FROM}-{QUIET_TO}", flush=True)
+    ideas.extra = ideas_extra
     ideas.start()  # the dashboard works even before Telegram is set up
     state = load_state()
     checked = 0.0

@@ -1,6 +1,6 @@
 <script lang="ts">
 	/* eslint-disable svelte/no-navigation-without-resolve -- links here are external or API pictures. */
-	import AddIdea, { ideasApi, ideasFetch, me, type Idea } from '$components/AddIdea.svelte';
+	import AddIdea, { ideasApi, ideasFetch, me, type Colour, type Idea } from '$components/AddIdea.svelte';
 
 	const statuses = ['new', 'shortlist', 'printing', 'listed', 'rejected'];
 	const statusName: Record<string, string> = {
@@ -26,6 +26,7 @@
 
 	let ideas = $state<Idea[]>([]);
 	let people = $state<string[]>([]);
+	let colours = $state<Colour[]>([]);
 	let voter = $state('');
 	let filter = $state('all');
 	let query = $state('');
@@ -37,6 +38,7 @@
 			const data = await ideasFetch();
 			ideas = data.ideas;
 			people = data.people;
+			colours = data.colours;
 			error = '';
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
@@ -131,6 +133,23 @@
 						{#each licences as [value, text] (value)}<option {value}>{text}</option>{/each}
 					</select>
 					{#if i.file_url}<a href={i.file_url} target="_blank" rel="noopener noreferrer">Open the file page</a>{/if}
+				</details>
+				<details>
+					<summary>Cost and fit{i.calc?.suggested != null ? ` · sell at ₹${i.calc.suggested}` : ''}</summary>
+					<input type="number" min="0" step="any" placeholder="Grams per piece (from the slicer)" aria-label="Grams per piece" value={i.grams ?? ''} onchange={(e) => change(i, '', { grams: e.currentTarget.value })} />
+					<input type="number" min="0" step="any" placeholder="Print hours" aria-label="Print hours" value={i.hours ?? ''} onchange={(e) => change(i, '', { hours: e.currentTarget.value })} />
+					<select aria-label="Filament colour" value={i.colour ?? ''} onchange={(e) => change(i, '', { colour: e.currentTarget.value })}>
+						<option value="">Whatever is loaded</option>
+						{#each colours as c (c.key)}<option value={c.key}>{c.name}</option>{/each}
+					</select>
+					<input type="number" min="0" step="any" placeholder="Your selling price in ₹" aria-label="Selling price in rupees" value={i.sell_price ?? ''} onchange={(e) => change(i, '', { sell_price: e.currentTarget.value })} />
+					{#if i.calc}
+						<p class:warn={i.calc.fits === false}>{i.calc.fit_note}</p>
+						{#if i.calc.cost != null}
+							<p>Cost ₹{i.calc.cost} a piece · suggested price ₹{i.calc.suggested}{i.calc.margin != null ? ` · your margin ₹${i.calc.margin}` : ''}</p>
+						{/if}
+						{#if i.calc.price_note}<p class="dim">{i.calc.price_note}</p>{/if}
+					{:else}<p class="dim">Enter the grams to see cost and whether it fits.</p>{/if}
 				</details>
 				{#if i.licence === 'free_no_sell'}<p class="warn">The licence does not allow selling prints.</p>{/if}
 			</article>

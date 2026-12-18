@@ -14,7 +14,21 @@
 		votes: Record<string, boolean>;
 		created: string;
 		has_image: boolean;
+		grams: number | null;
+		hours: number | null;
+		colour: string | null;
+		sell_price: number | null;
+		calc?: {
+			fits: boolean | null;
+			fit_note: string;
+			cost?: number;
+			suggested?: number;
+			margin?: number;
+			price_note?: string;
+		} | null;
 	};
+
+	export type Colour = { key: string; name: string; grams: number; days: number | null; known: boolean; hex: string };
 
 	export const ideasApi = resolve('/').replace(/\/$/, '') + '/ideas-api/ideas';
 

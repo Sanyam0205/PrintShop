@@ -3,7 +3,7 @@
 	   spool hrefs come from params.selectHref, which already applies the base path. */
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import AddIdea, { ideasApi, ideasFetch, type Idea } from '$components/AddIdea.svelte';
+	import AddIdea, { ideasApi, ideasFetch, type Colour, type Idea } from '$components/AddIdea.svelte';
 	import SpoolRing from '$components/SpoolRing.svelte';
 	import { API_BASE } from '$lib/api/config';
 	import { spoolSource } from '$lib/api/spoolSource';
@@ -63,14 +63,19 @@
 	}
 	let ideas = $state<Idea[]>([]);
 	let ideasError = $state('');
+	let colours = $state<Colour[]>([]);
 	async function loadIdeas() {
 		try {
-			ideas = (await ideasFetch()).ideas;
+			const data = await ideasFetch();
+			ideas = data.ideas;
+			colours = data.colours;
 			ideasError = '';
 		} catch (e) {
 			ideasError = e instanceof Error ? e.message : String(e);
 		}
 	}
+	// Soonest to run out first; colours with no recent use have no estimate.
+	const lasting = $derived(colours.filter((c) => c.days != null).sort((a, b) => a.days! - b.days!));
 	// Shortlisted first, then newest (the API already sends newest first).
 	const topIdeas = $derived(
 		ideas
@@ -197,6 +202,14 @@
 						<span class="n">{kg(g)}</span>
 					</div>
 				{:else}<p class="dim pad">No spools yet.</p>{/each}
+				{#if lasting.length}
+					<h2 class="lasts">How long it lasts</h2>
+					<ul>
+						{#each lasting as c (c.key)}
+							<li class="last"><span>{c.name}</span><b>about {c.days} {c.days === 1 ? 'day' : 'days'}</b></li>
+						{/each}
+					</ul>
+				{/if}
 			</section>
 		</div>
 
@@ -286,6 +299,8 @@
 	.prints { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px 14px; }
 	.dot { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--swatch-border); flex: none; object-fit: cover; }
 	.ideas { margin-bottom: 18px; }
+	.lasts { margin-top: 16px; }
+	.last { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; font-size: 13px; }
 	.ideas .prints { margin-top: 12px; }
 	a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	@media (max-width: 860px) { .page { padding: 18px 14px 32px; } .stats { grid-template-columns: repeat(2, 1fr); } .cols { grid-template-columns: 1fr; } }

@@ -49,6 +49,18 @@ assert call(path, {"name": "Ravi", "like": True})[1]["status"] == "shortlist"
 saved = call(f"/ideas/{idea['id']}", {"price": "120", "licence": "free_no_sell", "file_url": "https://x.com/f"})[1]
 assert saved["price"] == 120 and saved["licence"] == "free_no_sell"
 
+assert call(f"/ideas/{idea['id']}", {"grams": "40", "hours": "2", "sell_price": "150"})[1]["grams"] == 40
+assert call(f"/ideas/{idea['id']}", {"grams": "-1"})[0] == 400
+
+
+def broken(rows):
+    raise OSError
+
+
+ideas.extra = broken
+assert call("/ideas")[1]["stock_error"] == "OSError" and call("/ideas")[1]["ideas"]
+ideas.extra = None
+
 # Telegram: announce once, add with /idea, vote with a button
 sent = []
 bot.CHAT_ID = "-100"

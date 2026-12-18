@@ -18,7 +18,11 @@ STATUSES = ("new", "shortlist", "printing", "listed", "rejected")
 LICENCES = ("unknown", "free_sell", "free_no_sell", "paid_commercial")
 MAX_IMAGE = 3 * 1024 * 1024
 TRACKING = re.compile(r"utm_|igsh|fbclid$|si$")
-FIELDS = "id,name,url,notes,status,file_url,price,licence,added_by,votes,created,image IS NOT NULL AS has_image"
+FIELDS = ("id,name,url,notes,status,file_url,price,licence,added_by,votes,created,grams,hours,colour,sell_price,"
+          "image IS NOT NULL AS has_image")
+ADDED = {"grams": "REAL", "hours": "REAL", "colour": "TEXT", "sell_price": "REAL"}  # columns added after phase 2
+NUMBERS = {"price": 1_000_000, "sell_price": 1_000_000, "grams": 10_000, "hours": 1_000}  # name: largest allowed
+extra = None  # set by bot.py: fn(ideas) -> stock forecast, and adds "calc" to each idea
 
 
 class Duplicate(Exception):
@@ -46,6 +50,10 @@ def init():
           added_by TEXT, votes TEXT DEFAULT '{}', created TEXT, image BLOB, image_type TEXT,
           announced INTEGER DEFAULT 0)""")
         con.execute("CREATE TABLE IF NOT EXISTS people (name TEXT PRIMARY KEY)")
+        have = {r["name"] for r in con.execute("PRAGMA table_info(ideas)")}
+        for name, kind in ADDED.items():
+            if name not in have:
+                con.execute(f"ALTER TABLE ideas ADD COLUMN {name} {kind}")
 
 
 def web_link(url: str) -> str:
@@ -141,11 +149,14 @@ def update(idea_id: int, patch: dict) -> dict | None:
         clean["licence"] = patch["licence"]
     if "file_url" in patch:
         clean["file_url"] = web_link(patch["file_url"]) if patch["file_url"] else ""
-    if "price" in patch:
-        price = None if patch["price"] in (None, "") else float(patch["price"])
-        if price is not None and not 0 <= price <= 1_000_000:
-            raise ValueError("Price is out of range")
-        clean["price"] = price
+    for field, largest in NUMBERS.items():
+        if field in patch:
+            value = None if patch[field] in (None, "") else float(patch[field])
+            if value is not None and not 0 <= value <= largest:
+                raise ValueError(f"{field.replace('_', ' ').capitalize()} is out of range")
+            clean[field] = value
+    if "colour" in patch:
+        clean["colour"] = str(patch["colour"] or "")[:12]
     if clean:
         with db() as con:
             # column names come from the fixed list above, never from the request
@@ -197,7 +208,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         if self.path == "/ideas":
-            return self._send(200, {"ideas": all_ideas(), "people": people()})
+            rows = all_ideas()
+            body = {"ideas": rows, "people": people(), "colours": []}
+            if extra:
+                try:
+                    body.update(extra(rows))
+                except Exception as e:  # ideas must still load when Printsbee is down
+                    body["stock_error"] = type(e).__name__
+            return self._send(200, body)
         m = re.fullmatch(r"/ideas/(\d+)/image", self.path)
         if m:
             with db() as con:
@@ -231,7 +249,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(409, {"error": f"Already on the board: {e.idea['name']}", "duplicate": e.idea})
         except (ValueError, TypeError, AttributeError) as e:
             return self._send(400, {"error": str(e) or "bad request"})
-        self._send(200, idea) if idea else self._send(404, {"error": "unknown idea"})
+        if not idea:
+            return self._send(404, {"error": "unknown idea"})
+        if extra:
+            try:
+                extra([idea])
+            except Exception:
+                pass  # the change is saved; the next page load fills in the costing
+        self._send(200, idea)
 
     def log_message(self, *args):
         pass
