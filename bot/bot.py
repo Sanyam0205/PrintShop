@@ -12,6 +12,7 @@ import urllib.request
 from datetime import datetime, timedelta
 
 import ideas
+import orders
 
 STATE_DIR = os.environ.get("STATE_DIR", "/data")
 PRINTSBEE_URL = os.environ.get("PRINTSBEE_URL", "http://printsbee:8000")
@@ -37,7 +38,7 @@ FAILURE_PERCENT = setting("FAILURE_PERCENT", 10)
 PACKAGING_COST = setting("PACKAGING_COST", 10)         # INR per piece
 MARKUP_PERCENT = setting("MARKUP_PERCENT", 100)
 PRICE_PER_KG = setting("FILAMENT_PRICE_PER_KG", 0)     # used when a spool has no price
-HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/prints recent prints\n/idea <link> [name] save a product idea (or as a photo caption)"
+HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/due open customer orders\n/prints recent prints\n/idea <link> [name] save a product idea (or as a photo caption)"
 
 
 # -- HTTP -------------------------------------------------------------------
@@ -278,14 +279,14 @@ def prints_text(rows: list) -> str:
 def check_stock(state: dict, now: datetime):
     alerts = state.setdefault("low", {})
     current = stock_now(now)
-    orders = state.setdefault("orders", {})
-    for key in [k for k in orders if k in current and current[k]["known"] and not level(current[k])]:
-        del orders[key]  # restocked by hand
+    pending = state.setdefault("orders", {})
+    for key in [k for k in pending if k in current and current[k]["known"] and not level(current[k])]:
+        del pending[key]  # restocked by hand
     for key in [k for k in alerts if k not in current or (current[k]["known"] and not level(current[k]))]:
         del alerts[key]  # restocked or gone: alert afresh next time
     for key, colour in current.items():
         lvl, a = level(colour), alerts.get(key, {})
-        if not lvl or quiet(now) or a.get("ordered") or key in orders:
+        if not lvl or quiet(now) or a.get("ordered") or key in pending:
             continue
         snoozed = a.get("until")
         if snoozed and now < datetime.fromisoformat(snoozed):
@@ -360,6 +361,8 @@ def check_schedule(state: dict, now: datetime):
         review = [p for p in rows if str(p.get("outcome")).startswith("needs_review")]
         if review:
             parts.append(f"{len(review)} print(s) waiting for review in the Prints tab.")
+        if due := orders.due(orders.everything(), now.date()):
+            parts.append("Orders due:\n" + "\n".join(map(orders.line, due)))
         if day := since(rows, now, timedelta(days=1)):
             parts.append(f"Last 24 h: {len(day)} print(s), {sum(map(used, day)):.0f} g sliced.")
         if parts:
@@ -368,7 +371,9 @@ def check_schedule(state: dict, now: datetime):
         save_state(state)
     if now.weekday() == WEEKLY_DAY and now.hour >= WEEKLY_HOUR and state.get("weekly") != today:
         added = ideas.added_since(now - timedelta(days=7))
-        send(weekly(prints(), spools(archived=True), now) + f"\nIdeas added: {added}")
+        week = orders.summary(orders.everything(), now.date() - timedelta(days=6))
+        money = f"\nSales: {week['sales']}, ₹{week['revenue']:,.0f}, profit ₹{week['profit']:,.0f}\nUnpaid: ₹{week['unpaid']:,.0f}"
+        send(weekly(prints(), spools(archived=True), now) + f"\nIdeas added: {added}" + money)
         state["weekly"] = today
         save_state(state)
 
@@ -422,9 +427,9 @@ def order(state: dict, key: str, now: datetime) -> str:
     colour = colours(spools(archived=True)).get(key)
     if not colour:
         return "That filament is no longer in Printsbee."
-    orders = state.setdefault("orders", {})
-    if key not in orders:
-        orders[key] = {"name": colour["name"], "spool": colour["spool"], "at": now.date().isoformat()}
+    pending = state.setdefault("orders", {})
+    if key not in pending:
+        pending[key] = {"name": colour["name"], "spool": colour["spool"], "at": now.date().isoformat()}
         save_state(state)
         send(f"🚚 Ordered: {colour['name']}. Press Arrived when it is here.", arrived_button(key))
     return "Marked as ordered."
@@ -483,11 +488,14 @@ def handle(update: dict, state: dict, now: datetime):
     elif command == "/low":
         send(stock_text(stock_now(now), only_low=True))
     elif command == "/orders":
-        orders = state.get("orders", {})
-        for key, item in orders.items():
+        pending = state.get("orders", {})
+        for key, item in pending.items():
             send(f"🚚 {item['name']}, ordered {item['at']}", arrived_button(key))
-        if not orders:
+        if not pending:
             send("Nothing on order.")
+    elif command == "/due":
+        rows = sorted((r for r in orders.everything() if r["status"] == "open"), key=lambda r: r["due"] or "9999")
+        send("\n".join(map(orders.line, rows)) or "No open orders.")
     elif command == "/prints":
         send(prints_text(prints()))
     elif command == "/idea":

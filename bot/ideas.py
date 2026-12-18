@@ -1,4 +1,4 @@
-"""Product ideas: SQLite store plus the small JSON API behind the Ideas tab.
+"""Product ideas: SQLite store, plus the small JSON API behind the Ideas and Orders tabs.
 
 The API is reached only through Printsbee's /ideas-api proxy; the port is not published.
 """
@@ -12,6 +12,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlencode, urlsplit
+
+import orders
 
 STATE_DIR = os.environ.get("STATE_DIR", "/data")
 STATUSES = ("new", "shortlist", "printing", "listed", "rejected")
@@ -54,6 +56,7 @@ def init():
         for name, kind in ADDED.items():
             if name not in have:
                 con.execute(f"ALTER TABLE ideas ADD COLUMN {name} {kind}")
+    orders.init()
 
 
 def web_link(url: str) -> str:
@@ -207,6 +210,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):  # noqa: N802
+        if self.path == "/orders":
+            rows = orders.everything()
+            return self._send(200, {"orders": rows, "summary": orders.summary(rows)})
         if self.path == "/ideas":
             rows = all_ideas()
             body = {"ideas": rows, "people": people(), "colours": []}
@@ -225,7 +231,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
-        m = re.fullmatch(r"/ideas(?:/(\d+)(/vote)?)?", self.path)
+        m = re.fullmatch(r"/ideas(?:/(\d+)(/vote)?)?|/orders(?:/(\d+))?", self.path)
         if not m:
             return self._send(404, {"error": "not found"})
         # Demanding JSON makes browsers refuse cross-site form posts.
@@ -236,6 +242,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= MAX_IMAGE * 3 // 2:
                 return self._send(413, {"error": "Request is empty or too large"})
             body = json.loads(self.rfile.read(size))
+            if self.path.startswith("/orders"):
+                row = orders.update(int(m[3]), body) if m[3] else orders.add(body)
+                return self._send(200, row) if row else self._send(404, {"error": "unknown order"})
             if not m[1]:
                 image = body.get("image")
                 idea = add(body.get("url"), body.get("name", ""), body.get("notes", ""), body.get("by", ""),

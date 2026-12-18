@@ -21,6 +21,9 @@ Create a bot with @BotFather, then `mkdir -p data/bot && pbpaste > data/bot/tele
 ## Ideas
 Add a product link on the Ideas tab or the dashboard, or send `/idea <link> <name>` in the Telegram group.
 
+## Orders
+Record customer orders and sales on the Orders tab. `/due` in Telegram lists open orders.
+
 ## Deploy later (Pi / old PC)
 Copy this folder (including `data/`), install Docker, `docker compose up -d`. Nothing else changes.
 

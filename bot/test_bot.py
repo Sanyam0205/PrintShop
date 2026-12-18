@@ -13,7 +13,7 @@ sent = []
 stock = []
 rows = []
 bot.STATE_DIR = ideas.STATE_DIR = tempfile.mkdtemp()
-ideas.init()
+ideas.init()  # also creates the sales table
 bot.CHAT_ID = "-100"
 bot.send = lambda text, buttons=None: sent.append((text, buttons))
 bot.telegram = lambda *a, **k: {}
