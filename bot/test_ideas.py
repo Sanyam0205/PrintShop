@@ -83,5 +83,16 @@ assert "/idea <link>" in sent[2][0]
 new = ideas.all_ideas()[0]
 bot.handle({"callback_query": {"id": "1", "data": f"short:{new['id']}", "message": {"chat": {"id": -100}}}}, {}, noon)
 assert ideas.get(new["id"])["status"] == "shortlist"
+# delete: gone from the board, its id is not reused, you may re-add it but the scout may not
+last = ideas.all_ideas()[0]
+assert call("/ideas/delete", {"ids": [last["id"]]}) [1] == {"deleted": 1}
+assert ideas.get(last["id"]) is None and last["id"] not in [i["id"] for i in ideas.all_ideas()]
+try:
+    ideas.add(last["url"], last["name"], by="Scout · YouTube")
+    raise AssertionError("scout re-added a deleted idea")
+except ideas.Duplicate:
+    pass
+assert ideas.add(last["url"], last["name"], by="Asha")["id"] > last["id"]
+assert call("/ideas/delete", {})[0] == 400
 server.shutdown()
 print("ok")

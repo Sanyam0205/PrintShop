@@ -21,6 +21,8 @@ Create a bot with @BotFather, then `mkdir -p data/bot && pbpaste > data/bot/tele
 ## Ideas
 Paste any product or video link on the Ideas tab or dashboard, or just send it in the Telegram group (bot privacy mode off). Add time and weight if the site hides them: `<link> Cable holder 2h 40g`. Send a screenshot (of a reel, a shop, anything) and the bot asks whether to save it, its name and the file link. For sites the bot cannot read, set up the Save to shop button on the Ideas tab. For a niche search send `/scout desk organisers` or `@yourbot desk organisers`. A scout adds popular ideas daily (`/scout` runs it now, `/scout desk organisers` searches a niche); keys go in `data/bot/youtube_key` and `instagram_token`.
 
+On the Ideas tab, **Edit** changes the name, notes, weight and print time. **Delete** removes one card; **Delete all** removes what the current filter shows.
+
 ## Orders
 Record customer orders and sales on the Orders tab. `/due` in Telegram lists open orders.
 

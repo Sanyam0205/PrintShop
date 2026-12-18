@@ -20,7 +20,7 @@ STATUSES = ("new", "shortlist", "printing", "listed", "rejected")
 MAX_IMAGE = 3 * 1024 * 1024
 TRACKING = re.compile(r"utm_|igsh|fbclid$|si$")
 FIELDS = "id,name,url,notes,status,added_by,created,grams,hours,colour,sell_price,details,file_url,image IS NOT NULL AS has_image"
-ADDED = {"grams": "REAL", "hours": "REAL", "colour": "TEXT", "sell_price": "REAL", "details": "TEXT", "file_url": "TEXT"}  # columns added after phase 2
+ADDED = {"grams": "REAL", "hours": "REAL", "colour": "TEXT", "sell_price": "REAL", "details": "TEXT", "file_url": "TEXT", "deleted": "INTEGER DEFAULT 0"}  # columns added after phase 2
 NUMBERS = {"sell_price": 1_000_000, "grams": 10_000, "hours": 1_000}  # name: largest allowed
 lookup = None  # set by bot.py: linkinfo.lookup, reads a pasted link
 find = None  # set by bot.py: fn(niche) -> (added, failed sources)
@@ -91,18 +91,18 @@ def as_dict(row: sqlite3.Row) -> dict:
 
 def get(idea_id: int) -> dict | None:
     with db() as con:
-        row = con.execute(f"SELECT {FIELDS} FROM ideas WHERE id=?", (idea_id,)).fetchone()
+        row = con.execute(f"SELECT {FIELDS} FROM ideas WHERE id=? AND deleted=0", (idea_id,)).fetchone()
     return as_dict(row) if row else None
 
 
 def all_ideas() -> list:
     with db() as con:
-        return [as_dict(r) for r in con.execute(f"SELECT {FIELDS} FROM ideas ORDER BY id DESC")]
+        return [as_dict(r) for r in con.execute(f"SELECT {FIELDS} FROM ideas WHERE deleted=0 ORDER BY id DESC")]
 
 
 def known(url: str) -> bool:
     with db() as con:
-        return con.execute("SELECT 1 FROM ideas WHERE url_key=?", (url_key(url),)).fetchone() is not None
+        return con.execute("SELECT 1 FROM ideas WHERE url_key=? AND deleted=0", (url_key(url),)).fetchone() is not None
 
 
 def add(url: str, name: str = "", notes: str = "", by: str = "", image: bytes | None = None,
@@ -116,8 +116,9 @@ def add(url: str, name: str = "", notes: str = "", by: str = "", image: bytes | 
     with db() as con:
         if not force:
             row = con.execute(
-                f"SELECT {FIELDS} FROM ideas WHERE (? != '' AND url_key=?) OR (? != '' AND lower(name)=lower(?))",
-                (key, key, name, name)).fetchone()
+                f"SELECT {FIELDS} FROM ideas WHERE ((? != '' AND url_key=?) OR (? != '' AND lower(name)=lower(?)))"
+                " AND (deleted=0 OR ?)",  # you may re-add what you deleted; the scout may not
+                (key, key, name, name, by.startswith("Scout"))).fetchone()
             if row:
                 raise Duplicate(as_dict(row))
         parts = urlsplit(url)
@@ -164,9 +165,17 @@ def update(idea_id: int, patch: dict) -> dict | None:
     return get(idea_id)
 
 
+def delete(ids: list) -> int:
+    """Hidden rather than dropped: an id is never reused (old Telegram buttons carry it)."""
+    ids = [int(i) for i in ids]
+    with db() as con:
+        return sum(con.execute("UPDATE ideas SET deleted=1, image=NULL WHERE id=? AND deleted=0", (i,)).rowcount
+                   for i in ids)
+
+
 def unannounced() -> list:
     with db() as con:
-        return [as_dict(r) for r in con.execute(f"SELECT {FIELDS} FROM ideas WHERE announced=0 ORDER BY id")]
+        return [as_dict(r) for r in con.execute(f"SELECT {FIELDS} FROM ideas WHERE announced=0 AND deleted=0 ORDER BY id")]
 
 
 def mark_announced(idea_id: int):
@@ -211,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
-        m = re.fullmatch(r"/ideas(?:/(\d+))?|/orders(?:/(\d+))?|/scout", self.path)
+        m = re.fullmatch(r"/ideas(?:/(\d+))?|/orders(?:/(\d+))?|/scout|/ideas/delete", self.path)
         if not m:
             return self._send(404, {"error": "not found"})
         # Demanding JSON makes browsers refuse cross-site form posts.
@@ -228,6 +237,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Say what kind of product to look for")
                 added, failed = find(niche)
                 return self._send(200, {"added": added, "failed": failed})
+            if self.path == "/ideas/delete":
+                return self._send(200, {"deleted": delete(body["ids"])})
             if self.path.startswith("/orders"):
                 row = orders.update(int(m[2]), body) if m[2] else orders.add(body)
                 return self._send(200, row) if row else self._send(404, {"error": "unknown order"})
@@ -246,7 +257,7 @@ class Handler(BaseHTTPRequestHandler):
                 idea = update(int(m[1]), body)
         except Duplicate as e:
             return self._send(409, {"error": f"Already on the board: {e.idea['name']}", "duplicate": e.idea})
-        except (ValueError, TypeError, AttributeError) as e:
+        except (ValueError, TypeError, AttributeError, KeyError) as e:
             return self._send(400, {"error": str(e) or "bad request"})
         if not idea:
             return self._send(404, {"error": "unknown idea"})
