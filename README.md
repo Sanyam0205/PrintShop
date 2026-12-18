@@ -18,13 +18,16 @@ the same files move to a Pi / old PC in the final phase.
 ## Telegram alerts (optional)
 Create a bot with @BotFather, then `mkdir -p data/bot && pbpaste > data/bot/telegram_token`. Add it to your group, start the stack, send `/help`, and copy the chat id from `docker compose logs bot` into `TELEGRAM_CHAT_ID` in `.env`. Run `docker compose up -d` again.
 
+## Ideas
+Add a product link on the Ideas tab or the dashboard, or send `/idea <link> <name>` in the Telegram group.
+
 ## Deploy later (Pi / old PC)
 Copy this folder (including `data/`), install Docker, `docker compose up -d`. Nothing else changes.
 
 ## Known gaps
 - Bambu cloud API is unofficial; endpoint and fields need confirming with `probe.py`.
 - Failed prints are logged as `needs_review` (the cloud gives full sliced weight, not real use).
-- The ideas board and product scouting are not built yet.
+- Automatic file matching and the weekly scout are not built yet.
 
 Catalog files live in `printsbeedb/`.
 

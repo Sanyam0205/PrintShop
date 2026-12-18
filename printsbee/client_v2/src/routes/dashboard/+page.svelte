@@ -3,6 +3,7 @@
 	   spool hrefs come from params.selectHref, which already applies the base path. */
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
+	import AddIdea, { ideasApi, ideasFetch, type Idea } from '$components/AddIdea.svelte';
 	import SpoolRing from '$components/SpoolRing.svelte';
 	import { API_BASE } from '$lib/api/config';
 	import { spoolSource } from '$lib/api/spoolSource';
@@ -60,8 +61,26 @@
 		}
 		loading = false;
 	}
+	let ideas = $state<Idea[]>([]);
+	let ideasError = $state('');
+	async function loadIdeas() {
+		try {
+			ideas = (await ideasFetch()).ideas;
+			ideasError = '';
+		} catch (e) {
+			ideasError = e instanceof Error ? e.message : String(e);
+		}
+	}
+	// Shortlisted first, then newest (the API already sends newest first).
+	const topIdeas = $derived(
+		ideas
+			.filter((i) => i.status !== 'rejected' && i.status !== 'listed')
+			.sort((a, b) => Number(b.status === 'shortlist') - Number(a.status === 'shortlist'))
+			.slice(0, 6)
+	);
 	$effect(() => {
 		void load();
+		void loadIdeas();
 	});
 
 	const money = (n: number) =>
@@ -181,6 +200,28 @@
 			</section>
 		</div>
 
+		<section class="card ideas">
+			<div class="rowhead">
+				<h2>Product ideas</h2>
+				<a href={resolve('/ideas')}>All ideas</a>
+			</div>
+			<AddIdea onadded={loadIdeas} />
+			{#if ideasError}
+				<p class="dim pad">Can't load ideas: {ideasError}</p>
+			{:else if topIdeas.length === 0}
+				<p class="dim pad">No ideas yet.</p>
+			{:else}
+				<div class="prints">
+					{#each topIdeas as i (i.id)}
+						<a class="print" href={resolve('/ideas')}>
+							{#if i.has_image}<img class="dot" src="{ideasApi}/{i.id}/image" alt="" />{:else}<span class="dot"></span>{/if}
+							<span class="nm"><b>{i.name}</b><small>{i.status} · {i.added_by}</small></span>
+						</a>
+					{/each}
+				</div>
+			{/if}
+		</section>
+
 		<section class="card wide">
 			<div class="rowhead">
 				<h2>Recent prints</h2>
@@ -243,7 +284,9 @@
 	.rowhead a { font-size: 13px; }
 	@media (max-width: 860px) { .rowhead a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 8px; } }
 	.prints { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px 14px; }
-	.dot { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--swatch-border); flex: none; }
+	.dot { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--swatch-border); flex: none; object-fit: cover; }
+	.ideas { margin-bottom: 18px; }
+	.ideas .prints { margin-top: 12px; }
 	a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	@media (max-width: 860px) { .page { padding: 18px 14px 32px; } .stats { grid-template-columns: repeat(2, 1fr); } .cols { grid-template-columns: 1fr; } }
 </style>

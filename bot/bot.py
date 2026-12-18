@@ -1,4 +1,4 @@
-"""Telegram bot: alerts and commands for the print shop. Reads Printsbee and the bridge over HTTP.
+"""Telegram bot: alerts, commands and product ideas. Reads Printsbee and the bridge over HTTP.
 
 One thread: long-poll Telegram, and once a minute check for things to report. Something is marked
 as reported only after Telegram accepted it, so failures and quiet hours simply retry later.
@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
+import ideas
+
 STATE_DIR = os.environ.get("STATE_DIR", "/data")
 PRINTSBEE_URL = os.environ.get("PRINTSBEE_URL", "http://printsbee:8000")
 BRIDGE_URL = os.environ.get("BRIDGE_URL", "http://bridge:8100")
@@ -20,7 +22,7 @@ QUIET_FROM, QUIET_TO = map(int, (os.environ.get("QUIET_HOURS") or "22-8").split(
 DIGEST_HOUR = 9
 WEEKLY_DAY, WEEKLY_HOUR = 6, 18  # Sunday evening
 SNOOZE = timedelta(days=3)
-HELP = "/stock all filament\n/low what is running low\n/prints recent prints"
+HELP = "/stock all filament\n/low what is running low\n/prints recent prints\n/idea <link> [name] save a product idea (or as a photo caption)"
 
 
 # -- HTTP -------------------------------------------------------------------
@@ -260,9 +262,51 @@ def check_schedule(state: dict, now: datetime):
         state["digest"] = today
         save_state(state)
     if now.weekday() == WEEKLY_DAY and now.hour >= WEEKLY_HOUR and state.get("weekly") != today:
-        send(weekly(prints(), spools(archived=True), now))
+        added = ideas.added_since(now - timedelta(days=7))
+        send(weekly(prints(), spools(archived=True), now) + f"\nIdeas added: {added}")
         state["weekly"] = today
         save_state(state)
+
+
+def vote_buttons(idea_id: int) -> list:
+    return [{"text": "👍", "callback_data": f"like:{idea_id}"}, {"text": "👎", "callback_data": f"nope:{idea_id}"}]
+
+
+def idea_text(idea: dict) -> str:
+    return f"💡 {idea['added_by']} added: {idea['name']}\n{idea['url']}"
+
+
+def check_ideas(state: dict, now: datetime):
+    """Announce ideas added on the dashboard."""
+    if quiet(now):
+        return
+    for idea in ideas.unannounced():
+        send(idea_text(idea), vote_buttons(idea["id"]))
+        ideas.mark_announced(idea["id"])
+
+
+def photo(message: dict) -> bytes | None:
+    sizes = [p for p in message.get("photo", []) if p.get("file_size", 0) <= ideas.MAX_IMAGE]
+    if not sizes:
+        return None
+    path = telegram("getFile", {"file_id": sizes[-1]["file_id"]})["file_path"]
+    # The URL holds the token: never log it.
+    with urllib.request.urlopen(f"https://api.telegram.org/file/bot{token()}/{path}", timeout=30) as r:
+        return r.read(ideas.MAX_IMAGE + 1)
+
+
+def add_idea(words: list, message: dict, by: str):
+    if len(words) < 2:
+        send("Send it like this: /idea <link> <name>")
+        return
+    try:
+        idea = ideas.add(words[1], " ".join(words[2:]), by=by, image=photo(message), announced=True)
+    except ideas.Duplicate as e:
+        send(f"Already on the board: {e.idea['name']} ({e.idea['status']})")
+    except ValueError as e:
+        send(str(e))
+    else:
+        send(idea_text(idea), vote_buttons(idea["id"]))
 
 
 # -- incoming ---------------------------------------------------------------
@@ -276,8 +320,16 @@ def handle(update: dict, state: dict, now: datetime):
         return
     if chat != CHAT_ID:
         return  # everyone else is ignored
+    person = ((query or message).get("from") or {})
+    name = "" if person.get("is_bot") else person.get("first_name", "")
+    ideas.add_person(name)  # the dashboard offers these names when voting
     if query:
         action, _, key = query.get("data", "").partition(":")
+        if action in ("like", "nope"):
+            idea = ideas.vote(int(key), name, action == "like")
+            reply = f"Saved. {idea['name']} is {idea['status']}." if idea else "That idea is gone."
+            telegram("answerCallbackQuery", {"callback_query_id": query["id"], "text": reply[:200]})
+            return
         alert = state.get("low", {}).get(key)
         reply = "This alert is no longer active."
         if alert and action == "ordered":
@@ -289,7 +341,7 @@ def handle(update: dict, state: dict, now: datetime):
         save_state(state)
         telegram("answerCallbackQuery", {"callback_query_id": query["id"], "text": reply})
         return
-    words = (message.get("text") or "").split()
+    words = (message.get("text") or message.get("caption") or "").split()
     command = words[0].split("@")[0].lower() if words else ""
     if command == "/stock":
         send(stock_text(spools()))
@@ -298,7 +350,7 @@ def handle(update: dict, state: dict, now: datetime):
     elif command == "/prints":
         send(prints_text(prints()))
     elif command == "/idea":
-        send("Ideas come with phase 2.")
+        add_idea(words, message, name)
     elif command in ("/start", "/help"):
         send(HELP)
 
@@ -315,6 +367,7 @@ def attempt(what: str, fn, *args):
 
 def main():
     print(f"bot started, chat={CHAT_ID or 'not set'}, low<={LOW_GRAMS:g} g, quiet={QUIET_FROM}-{QUIET_TO}", flush=True)
+    ideas.start()  # the dashboard works even before Telegram is set up
     state = load_state()
     checked = 0.0
     while True:
@@ -335,7 +388,7 @@ def main():
         if CHAT_ID and time.monotonic() - checked >= 60:
             checked = time.monotonic()
             now = datetime.now().astimezone()
-            for check in (check_bridge, check_prints, check_stock, check_schedule):
+            for check in (check_bridge, check_prints, check_stock, check_ideas, check_schedule):
                 attempt(check.__name__, check, state, now)
 
 

@@ -3,6 +3,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 
 import bot
+import ideas
 
 IST = timezone(timedelta(hours=5, minutes=30))
 NOON = datetime(2026, 12, 18, 12, 0, tzinfo=IST)  # a Friday
@@ -11,7 +12,8 @@ NIGHT = NOON.replace(hour=23)
 sent = []
 stock = []
 rows = []
-bot.STATE_DIR = tempfile.mkdtemp()
+bot.STATE_DIR = ideas.STATE_DIR = tempfile.mkdtemp()
+ideas.init()
 bot.CHAT_ID = "-100"
 bot.send = lambda text, buttons=None: sent.append((text, buttons))
 bot.telegram = lambda *a, **k: {}

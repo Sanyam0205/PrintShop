@@ -126,6 +126,23 @@ async def bridge_proxy_post(path: str, request: Request) -> Response:
     return Response(content=r.content, status_code=r.status_code, media_type="application/json")
 
 
+@app.api_route(env.get_base_path() + "/ideas-api/{path:path}", methods=["GET", "POST"])
+async def ideas_proxy(path: str, request: Request) -> Response:
+    """Forward the Ideas tab to the bot container (JSON, and pictures on the way back)."""
+    ideas_url = os.environ.get("IDEAS_URL", "")
+    if not ideas_url:
+        return Response(content='{"error":"IDEAS_URL not set"}', status_code=503, media_type="application/json")
+    headers = {"Content-Type": request.headers.get("content-type", "")}
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            r = await client.request(
+                request.method, f"{ideas_url.rstrip('/')}/{path}", content=await request.body(), headers=headers
+            )
+    except httpx.HTTPError:
+        return Response(content='{"error":"bot unreachable"}', status_code=502, media_type="application/json")
+    return Response(content=r.content, status_code=r.status_code, media_type=r.headers.get("content-type"))
+
+
 # Our own catalog of manufacturers, filaments and materials (filaments.json / materials.json),
 # served from a mounted folder and used as the default external database.
 _catalog_dir = Path(os.getenv("CATALOG_DIR", "/home/app/printsbeedb"))

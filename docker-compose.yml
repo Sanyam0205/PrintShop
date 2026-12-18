@@ -12,6 +12,7 @@ services:
     environment:
       - TZ=${TZ:-UTC}
       - BRIDGE_URL=http://bridge:8100
+      - IDEAS_URL=http://bot:8200
       - EXTERNAL_DB_URL=http://127.0.0.1:8000/catalog/
 
   bridge:
@@ -39,4 +40,4 @@ services:
       - BRIDGE_URL=http://bridge:8100
       - STATE_DIR=/data
     volumes:
-      - ./data/bot:/data     # Telegram token + what was already reported
+      - ./data/bot:/data     # Telegram token, reported alerts, ideas.db
