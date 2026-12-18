@@ -1,0 +1,11 @@
+# nothing private or heavy goes into the build
+*
+!start.py
+!bot/*.py
+!bridge/*.py
+!bridge/requirements.txt
+!printsbee
+printsbee/client_v2/node_modules
+printsbee/client_v2/build
+printsbee/client_v2/.svelte-kit
+**/__pycache__

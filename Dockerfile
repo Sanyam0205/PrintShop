@@ -1,8 +1,9 @@
+# One image for the whole print shop: Printsbee (our fork), the Bambu bridge and the Telegram bot.
 FROM node:24-slim AS client-builder
 WORKDIR /client_v2
-COPY client_v2/package.json client_v2/package-lock.json ./
+COPY printsbee/client_v2/package.json printsbee/client_v2/package-lock.json ./
 RUN npm ci
-COPY client_v2/ ./
+COPY printsbee/client_v2/ ./
 RUN npm run build
 
 FROM python:3.14-slim-bookworm AS python-builder
@@ -36,8 +37,8 @@ RUN pip install --no-cache-dir uv
 # Install dependencies
 WORKDIR /home/app/printsbee
 RUN --mount=type=cache,id=uv-${TARGETARCH}${TARGETVARIANT},target=/root/.cache/uv \
-    --mount=type=bind,source=uv.lock,target=uv.lock \
-    --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
+    --mount=type=bind,source=printsbee/uv.lock,target=uv.lock \
+    --mount=type=bind,source=printsbee/pyproject.toml,target=pyproject.toml \
     uv sync --locked --no-install-project \
     && uv cache prune --ci
 
@@ -56,9 +57,9 @@ RUN if [ "$(uname -m)" = "armv7l" ]; then \
 # Copy and install app. No --chown here: the "app" user only exists in the
 # runner stage, and Podman (unlike Docker/BuildKit) refuses to resolve it. Final
 # ownership is set when these files are copied into the runner stage below.
-COPY migrations /home/app/printsbee/migrations
-COPY printsbee /home/app/printsbee/printsbee
-COPY alembic.ini README.md uv.lock pyproject.toml /home/app/printsbee/
+COPY printsbee/migrations /home/app/printsbee/migrations
+COPY printsbee/printsbee /home/app/printsbee/printsbee
+COPY printsbee/alembic.ini printsbee/README.md printsbee/uv.lock printsbee/pyproject.toml /home/app/printsbee/
 RUN --mount=type=cache,id=uv-${TARGETARCH}${TARGETVARIANT},target=/root/.cache/uv \
     uv sync --locked \
     && uv cache prune --ci
@@ -87,7 +88,7 @@ COPY --chown=app:app --from=client-builder /client_v2/build /home/app/printsbee/
 # Copy built app
 COPY --chown=app:app --from=python-builder /home/app/printsbee /home/app/printsbee
 
-COPY entrypoint.sh /home/app/printsbee/entrypoint.sh
+COPY printsbee/entrypoint.sh /home/app/printsbee/entrypoint.sh
 RUN chmod +x /home/app/printsbee/entrypoint.sh
 
 WORKDIR /home/app/printsbee
@@ -103,6 +104,13 @@ ENV BUILD_DATE=${BUILD_DATE}
 RUN echo "GIT_COMMIT=${GIT_COMMIT}" > build.txt \
     && echo "BUILD_DATE=${BUILD_DATE}" >> build.txt
 
+# The bridge and the bot run on the image's own Python, outside Printsbee's virtualenv
+COPY bridge/requirements.txt /app/bridge/
+RUN /usr/local/bin/pip install --no-cache-dir -r /app/bridge/requirements.txt
+COPY bridge/*.py /app/bridge/
+COPY bot/bot.py bot/ideas.py bot/orders.py bot/scout.py bot/linkinfo.py /app/bot/
+COPY start.py /app/
+
 # Run command
 EXPOSE 8000
-ENTRYPOINT ["/home/app/printsbee/entrypoint.sh"]
+ENTRYPOINT ["/usr/local/bin/python3", "-u", "/app/start.py"]

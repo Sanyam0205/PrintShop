@@ -343,7 +343,7 @@ def check_bridge(state: dict, now: datetime):
     if status and last and (status.get("auth_expired") or not status.get("token_present")):
         problem = "🔑 Bambu login expired or missing. Paste a new token; prints are not being tracked."
     elif now - datetime.fromisoformat(state["bridge_ok"]) > max(3 * poll, timedelta(minutes=15)):
-        problem = "🛑 The bridge has stopped checking for prints. See: docker compose logs bridge"
+        problem = "🛑 The bridge has stopped checking for prints. See: docker compose logs shop"
     elif status and last and not status.get("last_error"):
         problem = None
     else:
