@@ -1,5 +1,7 @@
 <script lang="ts">
 	/* eslint-disable svelte/no-navigation-without-resolve -- idea links are external. */
+	import { resolve } from '$app/paths';
+	import { bookmarklet, shortcutScript } from '$lib/utils/saveToShop';
 	import AddIdea, { ideasApi, ideasFetch, type Colour, type Idea } from '$components/AddIdea.svelte';
 
 	const statuses = ['new', 'shortlist', 'printing', 'listed', 'rejected'];
@@ -16,6 +18,10 @@
 	let query = $state('');
 	let loading = $state(true);
 	let error = $state('');
+	let ideasPage = $state('');
+	$effect(() => {
+		ideasPage = location.origin + resolve('/ideas');
+	});
 
 	async function load() {
 		try {
@@ -60,6 +66,19 @@
 
 	<section class="card"><AddIdea onadded={load} /></section>
 
+	<details class="save">
+		<summary>Save to shop button, for sites the bot cannot read</summary>
+		<p>On a computer, drag this to your bookmarks bar, then click it while a product page is open:
+			<a class="chip" href={bookmarklet(ideasPage)} onclick={(e) => e.preventDefault()}>Save to shop</a>
+		</p>
+		<p>
+			On an iPhone (home Wi-Fi): in Shortcuts, make a shortcut shown in the Share Sheet for Safari web pages, add
+			“Run JavaScript on Web Page” with the text below, then “Open URLs”. Open this page on the phone to get the
+			right address.
+		</p>
+		<textarea readonly rows="4" aria-label="Script for the iPhone shortcut" value={shortcutScript(ideasPage)} onfocus={(e) => e.currentTarget.select()}></textarea>
+	</details>
+
 	<div class="tools">
 		{#each ['all', ...statuses] as s (s)}
 			<button type="button" class="chip" class:on={filter === s} aria-pressed={filter === s} onclick={() => (filter = s)}>
@@ -77,7 +96,7 @@
 		{#each shown as i (i.id)}
 			<article class="card">
 				{#if i.has_image}<img src="{ideasApi}/{i.id}/image" alt="" loading="lazy" />{/if}
-				<h2><a href={i.url} target="_blank" rel="noopener noreferrer">{i.name}</a></h2>
+				<h2>{#if i.url}<a href={i.url} target="_blank" rel="noopener noreferrer">{i.name}</a>{:else}{i.name}{/if}</h2>
 				<p class="dim">{i.added_by}{i.notes ? ` · ${i.notes}` : ''}</p>
 
 				<div class="row">
@@ -87,6 +106,30 @@
 					<button type="button" class="chip" class:on={i.status === 'shortlist'} aria-pressed={i.status === 'shortlist'} onclick={() => change(i, '', { status: i.status === 'shortlist' ? 'new' : 'shortlist' })}>⭐ Shortlist</button>
 					{#if i.status !== 'rejected'}<button type="button" class="chip" aria-label="Pass on {i.name}" onclick={() => change(i, '', { status: 'rejected' })}>Pass</button>{/if}
 				</div>
+
+				{#if i.file_url}
+					<p class="dim"><a href={i.file_url} target="_blank" rel="noopener noreferrer">File link ↗</a></p>
+				{:else}
+					<input class="filelink" type="url" placeholder="No file yet: paste the link here" aria-label="File link for {i.name}" onchange={(e) => change(i, '', { file_url: e.currentTarget.value })} />
+				{/if}
+
+				{#if i.details}
+					{@const d = i.details}
+					<p class="dim">
+						{[d.site, d.designer && `by ${d.designer}`, d.price, d.licence && `licence: ${d.licence}`].filter(Boolean).join(' · ')}
+					</p>
+					{#if d.variations.length}
+						<ul class="profiles">
+							{#each d.variations as v, n (n)}
+								<li>
+									<span>{v.name || `Profile ${n + 1}`}</span>
+									<span>{[v.hours && `${v.hours} h`, v.grams && `${v.grams} g`, v.material].filter(Boolean).join(' · ')}</span>
+									<span class="dots">{#each v.colours as c, k (k)}<i style:background={c} title={c}></i>{/each}</span>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				{/if}
 
 				<details>
 					<summary>Cost and fit{i.calc?.suggested != null ? ` · sell at ₹${i.calc.suggested}` : ''}</summary>
@@ -128,6 +171,14 @@
 	.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; align-items: start; }
 	img { width: 100%; height: 190px; object-fit: cover; border-radius: var(--radius-md); }
 	details { font-size: 13px; }
+	.profiles { list-style: none; margin: 6px 0; padding: 0; font-size: 13px; }
+	.profiles li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--border-soft); }
+	.dots { display: inline-flex; gap: 3px; }
+	.dots i { width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--swatch-border); }
+	.save { margin: -6px 0 16px; }
+	.save textarea { width: 100%; font: 12px monospace; padding: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); color: var(--text); }
+	.save a.chip { display: inline-block; text-decoration: none; }
+	.filelink { width: 100%; margin: 6px 0; font-size: 13px; }
 	summary { cursor: pointer; min-height: 36px; display: flex; align-items: center; }
 	details input, details select { display: block; width: 100%; margin-bottom: 8px; }
 	.warn { color: var(--danger); font-size: 13px; margin: 8px 0 0; }

@@ -19,9 +19,10 @@ STATE_DIR = os.environ.get("STATE_DIR", "/data")
 STATUSES = ("new", "shortlist", "printing", "listed", "rejected")
 MAX_IMAGE = 3 * 1024 * 1024
 TRACKING = re.compile(r"utm_|igsh|fbclid$|si$")
-FIELDS = "id,name,url,notes,status,added_by,created,grams,hours,colour,sell_price,image IS NOT NULL AS has_image"
-ADDED = {"grams": "REAL", "hours": "REAL", "colour": "TEXT", "sell_price": "REAL"}  # columns added after phase 2
+FIELDS = "id,name,url,notes,status,added_by,created,grams,hours,colour,sell_price,details,file_url,image IS NOT NULL AS has_image"
+ADDED = {"grams": "REAL", "hours": "REAL", "colour": "TEXT", "sell_price": "REAL", "details": "TEXT", "file_url": "TEXT"}  # columns added after phase 2
 NUMBERS = {"sell_price": 1_000_000, "grams": 10_000, "hours": 1_000}  # name: largest allowed
+lookup = None  # set by bot.py: linkinfo.lookup, reads a pasted link
 find = None  # set by bot.py: fn(niche) -> (added, failed sources)
 extra = None  # set by bot.py: fn(ideas) -> stock forecast, and adds "calc" to each idea
 
@@ -85,7 +86,7 @@ def image_type(data: bytes) -> str:
 
 
 def as_dict(row: sqlite3.Row) -> dict:
-    return {**dict(row), "has_image": bool(row["has_image"])}
+    return {**dict(row), "details": json.loads(row["details"] or "null"), "has_image": bool(row["has_image"])}
 
 
 def get(idea_id: int) -> dict | None:
@@ -99,26 +100,38 @@ def all_ideas() -> list:
         return [as_dict(r) for r in con.execute(f"SELECT {FIELDS} FROM ideas ORDER BY id DESC")]
 
 
+def known(url: str) -> bool:
+    with db() as con:
+        return con.execute("SELECT 1 FROM ideas WHERE url_key=?", (url_key(url),)).fetchone() is not None
+
+
 def add(url: str, name: str = "", notes: str = "", by: str = "", image: bytes | None = None,
-        force: bool = False, announced: bool = False) -> dict:
-    url = web_link(url)
+        force: bool = False, announced: bool = False, details: dict | None = None) -> dict:
+    url = web_link(url) if (url or "").strip() else ""  # a screenshot needs no link
+    if not url and not image:
+        raise ValueError("Give a link or a screenshot")
     name = (name or "").strip()[:200]
     kind = image_type(image) if image else None
-    key = url_key(url)
+    key = url_key(url) if url else ""
     with db() as con:
         if not force:
             row = con.execute(
-                f"SELECT {FIELDS} FROM ideas WHERE url_key=? OR (? != '' AND lower(name)=lower(?))",
-                (key, name, name)).fetchone()
+                f"SELECT {FIELDS} FROM ideas WHERE (? != '' AND url_key=?) OR (? != '' AND lower(name)=lower(?))",
+                (key, key, name, name)).fetchone()
             if row:
                 raise Duplicate(as_dict(row))
         parts = urlsplit(url)
         cur = con.execute(
             "INSERT INTO ideas (name,url,url_key,notes,added_by,created,image,image_type,announced)"
             " VALUES (?,?,?,?,?,?,?,?,?)",
-            (name or f"{parts.netloc.removeprefix('www.')}{parts.path.rstrip('/')}"[:80], url, key,
+            (name or f"{parts.netloc.removeprefix('www.')}{parts.path.rstrip('/')}"[:80] or "Screenshot", url, key,
              (notes or "")[:2000], (by or "Dashboard")[:60], datetime.now(timezone.utc).isoformat(),
              image, kind, int(announced)))
+        if details:
+            # the first print profile feeds the cost and fit calculation
+            first = (details.get("variations") or [{}])[0]
+            con.execute("UPDATE ideas SET details=?, grams=?, hours=? WHERE id=?",
+                        (json.dumps(details), first.get("grams"), first.get("hours"), cur.lastrowid))
     return get(cur.lastrowid)
 
 
@@ -128,6 +141,9 @@ def update(idea_id: int, patch: dict) -> dict | None:
         clean["name"] = str(patch["name"]).strip()[:200]
     if "notes" in patch:
         clean["notes"] = str(patch["notes"])[:2000]
+    if "file_url" in patch:
+        link = str(patch["file_url"] or "").strip()
+        clean["file_url"] = web_link(link) if link else ""
     if "status" in patch:
         if patch["status"] not in STATUSES:
             raise ValueError("Unknown status")
@@ -217,9 +233,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, row) if row else self._send(404, {"error": "unknown order"})
             if not m[1]:
                 image = body.get("image")
-                idea = add(body.get("url"), body.get("name", ""), body.get("notes", ""), body.get("by", ""),
-                           base64.b64decode(image.split(",", 1)[-1], validate=True) if image else None,
-                           bool(body.get("force")))
+                image = base64.b64decode(image.split(",", 1)[-1], validate=True) if image else None
+                url, name, notes = body.get("url") or "", body.get("name", ""), body.get("notes", "")
+                page = body.get("page")  # sent by the Save to shop button: what the owner's browser saw
+                found = {}
+                # a known link is refused by add() below, so do not fetch it again
+                if lookup and url and (body.get("force") or not known(web_link(url))):
+                    found = lookup(url, name, notes, page)
+                idea = add(url, found.get("name", name), found.get("notes", notes), body.get("by", ""),
+                           image or found.get("image"), bool(body.get("force")), details=found.get("details"))
             else:
                 idea = update(int(m[1]), body)
         except Duplicate as e:

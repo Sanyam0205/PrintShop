@@ -13,7 +13,15 @@
 		grams: number | null;
 		hours: number | null;
 		colour: string | null;
+		file_url: string | null;
 		sell_price: number | null;
+		details?: {
+			site: string;
+			designer?: string | null;
+			licence?: string | null;
+			price?: string | null;
+			variations: { name: string; hours: number | null; grams: number | null; material: string; colours: string[] }[];
+		} | null;
 		calc?: {
 			fits: boolean | null;
 			fit_note: string;
@@ -55,7 +63,23 @@
 	let duplicate = $state(false);
 	let niche = $state('');
 	let finding = $state(false);
+	let page = $state<{ meta?: Record<string, string>; title?: string; json?: unknown[] }>();
+	let pageUrl = '';
 	let found = $state('');
+
+	// "Save to shop" opens this tab with what the owner's browser saw in the fragment
+	$effect(() => {
+		if (!location.hash.startsWith('#save=')) return;
+		try {
+			const sent = JSON.parse(decodeURIComponent(location.hash.slice(6)));
+			url = pageUrl = String(sent.url);
+			page = sent.page;
+			message = `Read “${sent.page.meta['og:title'] || sent.page.title}”. Press Add idea to save it.`;
+		} catch {
+			message = 'Could not read what the Save to shop button sent.';
+		}
+		history.replaceState(history.state, '', location.pathname + location.search);
+	});
 
 	async function find() {
 		finding = true;
@@ -92,8 +116,8 @@
 		duplicate = false;
 		try {
 			const image = file ? await shrink(file) : undefined;
-			await ideasFetch('', { url, name, notes, image, force });
-			url = name = notes = '';
+			await ideasFetch('', { url, name, notes, image, force, page: url === pageUrl ? page : undefined });
+			url = name = notes = pageUrl = '';
 			file = null;
 			if (fileInput) fileInput.value = '';
 			message = 'Added.';
@@ -124,11 +148,11 @@
 		void save();
 	}}
 >
-	<input type="url" required placeholder="Paste a reel or product link" aria-label="Link" bind:value={url} />
-	<input placeholder="Name" aria-label="Name" maxlength="200" bind:value={name} />
+	<input type="url" required={!file} placeholder="Paste any product or video link (not needed with a screenshot)" aria-label="Link" bind:value={url} />
+	<input placeholder="Name (optional, e.g. Cable holder 2h 40g)" aria-label="Name" maxlength="200" bind:value={name} />
 	<input placeholder="Notes" aria-label="Notes" maxlength="2000" bind:value={notes} />
 	<label class="file">
-		<span>Screenshot (optional)</span>
+		<span>Screenshot</span>
 		<input type="file" accept="image/*" bind:this={fileInput} onchange={(e) => (file = e.currentTarget.files?.[0] ?? null)} />
 	</label>
 	<button type="submit" disabled={busy}>{busy ? 'Adding…' : 'Add idea'}</button>

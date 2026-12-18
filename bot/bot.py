@@ -13,6 +13,7 @@ import urllib.request
 from datetime import datetime, timedelta
 
 import ideas
+import linkinfo
 import orders
 import scout
 
@@ -25,7 +26,7 @@ QUIET_FROM, QUIET_TO = map(int, (os.environ.get("QUIET_HOURS") or "22-8").split(
 DIGEST_HOUR = 9
 WEEKLY_DAY, WEEKLY_HOUR = 6, 18  # Sunday evening
 SNOOZE = timedelta(days=3)
-REEL = re.compile(r"https://(?:www\.)?(?:instagram\.com/(?:reels?|p)/|youtube\.com/shorts/|youtu\.be/|(?:vm\.)?tiktok\.com/)\S+")
+LINK = re.compile(r"https?://\S+")
 RESTOCK_DAYS = float(os.environ.get("RESTOCK_DAYS") or 7)  # warn this long before running out
 RATE_WINDOW = timedelta(days=30)
 LOADED_LOCATION = os.environ.get("LOADED_LOCATION") or "A1"
@@ -41,7 +42,7 @@ FAILURE_PERCENT = setting("FAILURE_PERCENT", 10)
 PACKAGING_COST = setting("PACKAGING_COST", 10)         # INR per piece
 MARKUP_PERCENT = setting("MARKUP_PERCENT", 100)
 PRICE_PER_KG = setting("FILAMENT_PRICE_PER_KG", 0)     # used when a spool has no price
-HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/due open customer orders\n/prints recent prints\n/idea <link> [name] save a product idea\n/shortlist ideas you picked\n/scout [niche] find popular ideas, e.g. /scout desk organisers"
+HELP = "/stock all filament\n/low what is running low\n/orders filament on the way\n/due open customer orders\n/prints recent prints\nSend a screenshot to save it as a recommendation.\nSend any link to save it; add time and weight if you like: <link> Cable holder 2h 40g\n/shortlist ideas you picked\n/scout [niche] find popular ideas, e.g. /scout desk organisers (or mention me: @bot desk organisers)"
 
 
 # -- HTTP -------------------------------------------------------------------
@@ -64,11 +65,13 @@ def telegram(method: str, body: dict, timeout: int = 20):
     return get_json(f"https://api.telegram.org/bot{token()}/{method}", body, timeout)["result"]
 
 
-def send(text: str, buttons: list | None = None):
+def send(text: str, buttons: list | None = None, ask: bool = False):
     body = {"chat_id": CHAT_ID, "text": text[:4000]}
     if buttons:
         body["reply_markup"] = {"inline_keyboard": [buttons]}
-    telegram("sendMessage", body)
+    elif ask:
+        body["reply_markup"] = {"force_reply": True}  # opens the reply box
+    return telegram("sendMessage", body)
 
 
 def spools(archived: bool = False) -> list:
@@ -387,7 +390,8 @@ def idea_buttons(idea_id: int) -> list:
 
 def idea_text(idea: dict) -> str:
     notes = f"\n{idea['notes']}" if idea.get("notes") else ""
-    return f"💡 {idea['added_by']}: {idea['name']}{notes}\n{idea['url']}"
+    links = "".join(f"\n{link}" for link in (idea["url"], idea.get("file_url")) if link)
+    return f"💡 {idea['added_by']}: {idea['name']}{notes}{links}"
 
 
 def run_scout(state: dict, now: datetime, niche: str = "") -> int:
@@ -430,13 +434,72 @@ def add_idea(words: list, message: dict, by: str):
         send("Send it like this: /idea <link> <name>")
         return
     try:
-        idea = ideas.add(words[1], " ".join(words[2:]), by=by, image=photo(message), announced=True)
+        url, text = ideas.web_link(words[1]), " ".join(words[2:])
+        found = {} if ideas.known(url) else linkinfo.lookup(url, text)
+        idea = ideas.add(url, found.get("name", ""), found.get("notes", ""), by, photo(message) or found.get("image"),
+                         announced=True, details=found.get("details"))
     except ideas.Duplicate as e:
         send(f"Already on the board: {e.idea['name']} ({e.idea['status']})")
     except ValueError as e:
         send(str(e))
     else:
         send(idea_text(idea), idea_buttons(idea["id"]))
+
+
+# -- screenshots ------------------------------------------------------------
+def remember(state: dict, message: dict | None, draft: dict):
+    """Ties a question we asked to what it was about, so the button or reply finds it."""
+    drafts = state.setdefault("drafts", {})
+    drafts[str((message or {}).get("message_id"))] = draft
+    for old in list(drafts)[:-30]:  # unanswered questions do not pile up
+        del drafts[old]
+    save_state(state)
+
+
+def offer_screenshot(state: dict, message: dict, words: list, by: str):
+    asked = send("Save this as a recommendation?", [{"text": "💾 Save", "callback_data": "save:0"},
+                                                    {"text": "Ignore", "callback_data": "drop:0"}])
+    remember(state, asked, {"photo": message["photo"], "by": by, "name": " ".join(words)})
+
+
+def save_screenshot(state: dict, draft: dict, text: str):
+    link = LINK.search(text)
+    name, hours, grams = linkinfo.typed(LINK.sub("", text))
+    try:
+        idea = ideas.add("", name, "", draft["by"], photo(draft), force=True, announced=True)
+        idea = ideas.update(idea["id"], {"hours": hours, "grams": grams, "file_url": link[0] if link else ""})
+    except ValueError as e:
+        send(str(e))
+        return
+    buttons = idea_buttons(idea["id"])
+    if link:
+        send(idea_text(idea), buttons)
+        return
+    asked = send(f"Saved “{idea['name']}” for review. Do you have the link to the file? Reply to this with it.",
+                 [{"text": "Not yet", "callback_data": f"nofile:{idea['id']}"}, *buttons])
+    remember(state, asked, {"idea": idea["id"]})
+
+
+def answer_question(state: dict, key: str, text: str):
+    """A reply to "what is it called?" or "do you have the file link?"."""
+    draft = state["drafts"][key]
+    if "idea" not in draft:
+        del state["drafts"][key]
+        save_state(state)
+        save_screenshot(state, draft, text)
+        return
+    link = LINK.search(text)
+    if not link:
+        send("No link in that. Reply with one, or add it later on the Ideas tab.")
+        return
+    try:
+        idea = ideas.update(draft["idea"], {"file_url": link[0]})
+    except ValueError as e:
+        send(str(e))
+        return
+    del state["drafts"][key]
+    save_state(state)
+    send(f"📎 File link saved for {idea['name']}." if idea else "That idea is gone.")
 
 
 def arrived_button(key: str) -> list:
@@ -488,6 +551,19 @@ def handle(update: dict, state: dict, now: datetime):
             reply = f"Saved. {idea['name']} is {idea['status']}." if idea else "That idea is gone."
             telegram("answerCallbackQuery", {"callback_query_id": query["id"], "text": reply[:200]})
             return
+        if action in ("save", "drop", "nofile"):
+            draft = state.get("drafts", {}).pop(str(message.get("message_id")), None)
+            save_state(state)
+            reply = "No problem. Add it later on the Ideas tab." if action == "nofile" else "Ignored."
+            if action == "save":
+                reply = "Saving." if draft else "That question has expired; send the screenshot again."
+            telegram("answerCallbackQuery", {"callback_query_id": query["id"], "text": reply})
+            if action == "save" and draft:
+                if draft["name"]:  # the caption was the name
+                    save_screenshot(state, draft, draft["name"])
+                else:
+                    remember(state, send("What is the product called? Reply to this message.", ask=True), draft)
+            return
         alert = state.get("low", {}).get(key)
         reply = "This alert is no longer active."
         if action == "arrived":
@@ -500,9 +576,13 @@ def handle(update: dict, state: dict, now: datetime):
         save_state(state)
         telegram("answerCallbackQuery", {"callback_query_id": query["id"], "text": reply})
         return
-    words = (message.get("text") or message.get("caption") or "").split()
+    said = (message.get("text") or message.get("caption") or "").split()
+    words = [w for w in said if not re.fullmatch(r"@\w+bot", w, re.I)]  # "@our_bot <link>" addresses us
     command = words[0].split("@")[0].lower() if words else ""
-    if command == "/stock":
+    asked = str((message.get("reply_to_message") or {}).get("message_id"))
+    if words and not command.startswith("/") and asked in state.get("drafts", {}):
+        answer_question(state, asked, " ".join(words))
+    elif command == "/stock":
         send(stock_text(stock_now(now)))
     elif command == "/low":
         send(stock_text(stock_now(now), only_low=True))
@@ -522,15 +602,18 @@ def handle(update: dict, state: dict, now: datetime):
     elif command == "/shortlist":
         picked = [i for i in ideas.all_ideas() if i["status"] == "shortlist"]
         send("\n\n".join(f"{i['name']}\n{i['url']}" for i in picked[:15]) or "Nothing shortlisted yet.")
-    elif command == "/scout":
-        niche = " ".join(words[1:])
+    elif command == "/scout" or (words != said and words and not command.startswith("/")
+                                 and not LINK.search(" ".join(words))):  # "@our_bot desk organisers"
+        niche = " ".join(words[1:] if command == "/scout" else words)
         added = run_scout(state, now, niche)
         about = f" for “{niche}”" if niche else ""
         send(f"Scout added {added} new idea(s){about}." if added else f"Scout found nothing new{about}.")
         check_ideas(state, now, asked=True)
-    elif not command.startswith("/") and (link := REEL.search(message.get("text") or "")):
-        # a reel shared into the group; needs the bot's privacy mode off in @BotFather
-        add_idea(["/idea", link[0]], message, name)
+    elif not command.startswith("/") and (link := LINK.search(" ".join(words))):
+        # any link shared into the group; needs the bot's privacy mode off in @BotFather
+        add_idea(["/idea", link[0], *(w for w in words if w != link[0])], message, name)
+    elif message.get("photo") and not command.startswith("/"):
+        offer_screenshot(state, message, words, name)
     elif command in ("/start", "/help"):
         send(HELP)
 
@@ -548,6 +631,7 @@ def attempt(what: str, fn, *args):
 def main():
     print(f"bot started, chat={CHAT_ID or 'not set'}, low<={LOW_GRAMS:g} g, quiet={QUIET_FROM}-{QUIET_TO}", flush=True)
     ideas.extra = ideas_extra
+    ideas.lookup = linkinfo.lookup
     ideas.find = lambda niche: scout.run(datetime.now().astimezone(), niche)
     ideas.start()  # the dashboard works even before Telegram is set up
     state = load_state()

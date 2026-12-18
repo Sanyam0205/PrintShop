@@ -1,10 +1,9 @@
 """Finds popular 3D-print ideas and adds them to the board. Official APIs and feeds only, no scraping.
 
 Sources: YouTube Shorts (key in data/bot/youtube_key), Instagram reels by hashtag (token in
-data/bot/instagram_token + IG_USER_ID), Reddit (app id and secret in data/bot/reddit_keys).
+data/bot/instagram_token + IG_USER_ID).
 A source without its key is skipped. Each takes an optional niche to search for.
 """
-import base64
 import html
 import json
 import os
@@ -13,14 +12,14 @@ import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import ideas
 
 STATE_DIR = os.environ.get("STATE_DIR", "/data")
 PER_DAY = int(os.environ.get("SCOUT_PER_DAY") or 5)
 IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
-PICTURE_HOSTS = ("ytimg.com", "redd.it", "redditmedia.com")
+PICTURE_HOSTS = ("ytimg.com",)
 LOCK = threading.Lock()  # the dashboard and Telegram can both start a run
 
 
@@ -30,7 +29,6 @@ def words(name: str, default: str) -> list:
 
 QUERIES = words("SCOUT_YOUTUBE_QUERIES", "3d printed,3d printing ideas")
 HASHTAGS = words("SCOUT_HASHTAGS", "3dprinting,3dprinted")
-SUBREDDITS = words("SCOUT_SUBREDDITS", "functionalprint,3Dprinting")
 
 
 def get(url: str, headers: dict | None = None, data: bytes | None = None) -> bytes:
@@ -100,31 +98,7 @@ def instagram(now: datetime, niche: str) -> list:
     return out
 
 
-def reddit(now: datetime, niche: str) -> list:
-    keys = (secret("reddit_keys") or "").split()  # app id, then secret
-    if len(keys) != 2 or not SUBREDDITS:
-        return []
-    basic = base64.b64encode(f"{keys[0]}:{keys[1]}".encode()).decode()
-    token = json.loads(get("https://www.reddit.com/api/v1/access_token", {"Authorization": f"Basic {basic}"},
-                           b"grant_type=client_credentials"))["access_token"]
-    subs = "+".join(quote(s, safe="") for s in SUBREDDITS)
-    if niche:
-        path = f"search?{urlencode({'q': niche, 'restrict_sr': 1, 'sort': 'top', 't': 'year', 'limit': 25})}"
-    else:
-        path = "top?t=week&limit=25"
-    listing = json.loads(get(f"https://oauth.reddit.com/r/{subs}/{path}", {"Authorization": f"Bearer {token}"}))
-    out = []
-    for child in listing["data"]["children"]:
-        post = child["data"]
-        if post.get("over_18") or post.get("stickied"):
-            continue
-        out.append({"url": "https://www.reddit.com" + post["permalink"], "title": html.unescape(post["title"])[:200],
-                    "score": post.get("ups", 0), "note": f"{post.get('ups', 0):,} upvotes in r/{post['subreddit']}",
-                    "image": post.get("thumbnail")})  # words like "self" are refused by picture()
-    return out
-
-
-SOURCES = {"YouTube": youtube, "Instagram": instagram, "Reddit": reddit}
+SOURCES = {"YouTube": youtube, "Instagram": instagram}
 
 
 def picture(url: str | None) -> bytes | None:
