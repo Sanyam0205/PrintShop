@@ -1,4 +1,4 @@
-"""Product ideas: SQLite store, plus the small JSON API behind the Ideas and Orders tabs.
+"""Product ideas: SQLite store, plus the small JSON API behind the Ideas, Orders and Plans tabs.
 
 The API is reached only through Printsbee's /ideas-api proxy; the port is not published.
 """
@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import orders
+import plans
 
 STATE_DIR = os.environ.get("STATE_DIR", "/data")
 STATUSES = ("new", "shortlist", "printing", "listed", "rejected")
@@ -55,6 +56,7 @@ def init():
             if name not in have:
                 con.execute(f"ALTER TABLE ideas ADD COLUMN {name} {kind}")
     orders.init()
+    plans.init()
 
 
 def web_link(url: str) -> str:
@@ -202,6 +204,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/orders":
             rows = orders.everything()
             return self._send(200, {"orders": rows, "summary": orders.summary(rows)})
+        if self.path == "/plans":
+            return self._send(200, {"plans": plans.everything()})
         if self.path == "/ideas":
             rows = all_ideas()
             body = {"ideas": rows, "colours": []}
@@ -220,7 +224,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
     def do_POST(self):  # noqa: N802
-        m = re.fullmatch(r"/ideas(?:/(\d+))?|/orders(?:/(\d+))?|/scout|/ideas/delete", self.path)
+        m = re.fullmatch(r"/ideas(?:/(\d+))?|/orders(?:/(\d+))?|/plans(?:/(\d+))?|/scout|/ideas/delete|/plans/delete", self.path)
         if not m:
             return self._send(404, {"error": "not found"})
         # Demanding JSON makes browsers refuse cross-site form posts.
@@ -242,6 +246,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.path.startswith("/orders"):
                 row = orders.update(int(m[2]), body) if m[2] else orders.add(body)
                 return self._send(200, row) if row else self._send(404, {"error": "unknown order"})
+            if self.path == "/plans/delete":
+                return self._send(200, {"deleted": plans.delete(body["ids"])})
+            if self.path.startswith("/plans"):
+                row = plans.update(int(m[3]), body) if m[3] else plans.add(body)
+                return self._send(200, row) if row else self._send(404, {"error": "unknown plan"})
             if not m[1]:
                 image = body.get("image")
                 image = base64.b64decode(image.split(",", 1)[-1], validate=True) if image else None

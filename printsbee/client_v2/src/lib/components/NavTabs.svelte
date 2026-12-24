@@ -17,6 +17,7 @@
 		{ href: '/brands', label: () => 'Brands' },
 		{ href: '/prints', label: () => 'Prints' },
 		{ href: '/ideas', label: () => 'Ideas' },
+		{ href: '/plans', label: () => 'Plans' },
 		{ href: '/orders', label: () => 'Orders' },
 		{ href: '/settings', label: m['settings.header'] }
 	] satisfies { href: Pathname; label: () => string }[];

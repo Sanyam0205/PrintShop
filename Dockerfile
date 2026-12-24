@@ -108,7 +108,7 @@ RUN echo "GIT_COMMIT=${GIT_COMMIT}" > build.txt \
 COPY bridge/requirements.txt /app/bridge/
 RUN /usr/local/bin/pip install --no-cache-dir -r /app/bridge/requirements.txt
 COPY bridge/*.py /app/bridge/
-COPY bot/bot.py bot/ideas.py bot/orders.py bot/scout.py bot/linkinfo.py /app/bot/
+COPY bot/bot.py bot/ideas.py bot/orders.py bot/plans.py bot/scout.py bot/linkinfo.py /app/bot/
 COPY start.py /app/
 
 # Run command

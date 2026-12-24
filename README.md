@@ -30,6 +30,7 @@ PrintsBee is built for a home business with one Bambu Lab A1. When a print finis
 | **Costs a product** | Filament, electricity, failed prints and packaging go into a cost per piece and a suggested price. It also says whether the loaded spool is enough. |
 | **Collects ideas** | Paste a link, send a screenshot on Telegram, or let the daily scout find popular products on YouTube. |
 | **Keeps the order book** | Open orders, due dates, sales, profit and what is unpaid. |
+| **Tracks plans** | Whatever you are working on, from idea to finished product: To do, Doing and Done, with a checklist, notes and a due date. |
 | **Labels spools** | Design and print QR labels, then scan one to open its spool. |
 
 ## How it works
@@ -51,7 +52,7 @@ One Docker container runs three services. If the bridge or the bot crashes, only
 | Folder | What it is |
 |---|---|
 | `bridge/` | Polls the print history, decides what to deduct, and serves the Prints page |
-| `bot/` | Telegram alerts and commands, stock forecast, costing, ideas, orders and the scout |
+| `bot/` | Telegram alerts and commands, stock forecast, costing, ideas, orders, plans and the scout |
 | `printsbee/` | Inventory API (FastAPI, SQLite) and web app (SvelteKit) |
 | `printsbeedb/` | The filament catalog: 10,000+ filaments, editable |
 
